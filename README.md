@@ -74,6 +74,7 @@ Every limit is a setting. The defaults are deliberately generous while we test; 
 | `RESULT_TTL_SECONDS` | `0` (keep finished jobs) |
 | `PAGE_TIMEOUT_SECONDS` / `RETRY_AFTER_SECONDS` / `RENDER_DPI` | `900` / `60` / `300` |
 | `MAX_ATTEMPTS` | `3` (deliveries of a page before it is skipped) |
+| `UPLOAD_LOGS` | `0` (`1`: when a worker ends, its log, homr's logs and its CPU/GPU use sampled every 2 s go to `diagnostics/` in the job store; job console output does not reach Log Analytics) |
 | `STORAGE_ACCOUNT` | empty: jobs go in a local folder, `STORE_DIR` (default: in the system temp folder) |
 | `BLOB_CONTAINER` / `QUEUE_NAME` | `jobs` / `omr-pages` |
 | `AZURE_CLIENT_ID` | in Azure, the managed identity's client ID; locally, sign-in comes from `az login` |

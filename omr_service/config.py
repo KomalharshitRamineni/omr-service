@@ -113,3 +113,5 @@ class Settings:
     warm_wait_s: int = field(default_factory=lambda: _int("WARM_WAIT_SECONDS", 60))
     # at most one warm-up message per this many seconds, however many pages are opened
     warm_every_s: int = field(default_factory=lambda: max(1, _int("WARM_EVERY_SECONDS", 60)))
+    # save the worker's log, homr's logs and machine use to diagnostics/ in the job store (diagnostics.py)
+    upload_logs: bool = field(default_factory=lambda: os.environ.get("UPLOAD_LOGS", "0") == "1")

@@ -164,6 +164,8 @@ properties:
             value: "1"
           - name: HOMR_GPU_PRECISION
             value: $GPU_PRECISION
+          - name: UPLOAD_LOGS
+            value: "1"
 EOF
     az containerapp job create -g $RG -n $GPU_JOB --yaml "$yaml" -o none
     rm -f "$yaml"
@@ -278,7 +280,7 @@ case ${1:?give a step number} in
     az storage queue create -n $GPU_QUEUE --account-name $SA --auth-mode login -o none
     if az containerapp job show -g $RG -n $GPU_JOB -o none 2>/dev/null; then
         az containerapp job update -g $RG -n $GPU_JOB --image "$GPU_IMAGE" \
-            --set-env-vars HOMR_GPU_PRECISION=$GPU_PRECISION PAGE_WORKERS=$GPU_PAGE_WORKERS -o none
+            --set-env-vars HOMR_GPU_PRECISION=$GPU_PRECISION PAGE_WORKERS=$GPU_PAGE_WORKERS UPLOAD_LOGS=1 -o none
     else
         gpu_job
     fi

@@ -24,6 +24,7 @@ from pathlib import Path
 
 from . import jobs
 from .config import Settings
+from .diagnostics import Recorder
 from .pipeline import ConversionError, Homr, convert_page, join_pages
 from .storage import make_store
 
@@ -105,6 +106,7 @@ def convert_one_page(store, settings, homr, message, job_id, page):
         return
     store.put(jobs.page_blob(job_id, page, "start"), b"")
     work = _work_dir(settings)
+    started = time.monotonic()
     try:
         pdf = work / "input.pdf"
         pdf.write_bytes(store.get(jobs.blob(job_id, "input.pdf")))
@@ -120,6 +122,7 @@ def convert_one_page(store, settings, homr, message, job_id, page):
         store.put(jobs.page_blob(job_id, page, "error"), b"internal error")
     finally:
         shutil.rmtree(work, ignore_errors=True)
+        log.info("job %s page %d: %.1f s", job_id, page, time.monotonic() - started)
     store.delete(message)
 
 
@@ -199,11 +202,14 @@ def main():
     logging.getLogger("azure").setLevel(logging.WARNING)  # the SDK logs every request at INFO
     settings = Settings()
     store = make_store(settings)
+    recorder = Recorder(settings, store)
+    recorder.start()
     homr = Homr(settings)
     try:
         run(store, settings, homr, watch="--watch" in sys.argv[1:])
     finally:
         homr.close()
+        recorder.finish()
 
 
 if __name__ == "__main__":
