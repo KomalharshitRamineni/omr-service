@@ -67,6 +67,7 @@ Every limit is a setting. The defaults are deliberately generous while we test; 
 | `ALLOWED_ORIGINS` | `https://kind-island-00d8a3f03.2.azurestaticapps.net` (comma-separated) |
 | `HOMR_CMD` | not set: homr stays loaded between pages (`omr_service.homr_server`). Set, homr is started for every page with this command; `HOMR_SERVER=0` does the same with `omr_service.homr_runner` |
 | `USE_GPU` | `0` (`1` lets homr use the worker's GPU) |
+| `HOMR_GPU_PRECISION` | `fp16` (homr as shipped on a GPU); `fp32-segmentation` (the segmentation model in fp32); `fp32` (every model in fp32, as on the CPU). Only matters with a GPU |
 | `PAGE_WORKERS` | `1` (pages one worker converts at the same time; the Azure workers use `2` on 4 vCPU) |
 | `HOMR_THREADS` | ONNX Runtime threads per homr process; default: the container's CPUs divided by `PAGE_WORKERS` |
 | `MAX_UPLOAD_MB` / `MAX_PAGES` / `MAX_QUEUED_PAGES` | `100` / `200` / `400` |
