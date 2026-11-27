@@ -259,7 +259,10 @@ case ${1:?give a step number} in
     az acr build -r $ACR -f Dockerfile.gpu -t omr-service:$TAG-gpu "$(dirname "$0")/.." ;;
 
 15) # the GPU test stack: the T4 workload profile and logs for GPU_ENV, GPU_QUEUE, GPU_JOB (created the first
-    # time, updated after) and GPU_API, a second API in the live environment that sends pages to GPU_QUEUE
+    # time, updated after) and GPU_API, a second API in the live environment that sends pages to GPU_QUEUE;
+    # the API runs this commit's CPU image, built here if the registry does not have it yet
+    az acr repository show-tags -n $ACR --repository omr-service -o tsv | grep -qx "$TAG" \
+        || az acr build -r $ACR -t omr-service:$TAG "$(dirname "$0")/.."
     if ! az containerapp env workload-profile list -g $RG -n $GPU_ENV --query "[].name" -o tsv | grep -qx $GPU_PROFILE; then
         az containerapp env workload-profile add -g $RG -n $GPU_ENV --workload-profile-name $GPU_PROFILE \
             --workload-profile-type $GPU_PROFILE_TYPE -o none
