@@ -148,7 +148,7 @@ def homr071_song_page(path, time, printed, bars):
 
 
 def test_an_estimated_time_signature_on_a_later_song_page_is_dropped_from_all_three_staves(tmp_path):
-    # 2026-11-27, MUSI1031 songs: D. 808 changed to homr's 3/4 partway through bar 13 and "Mignon" to 4/4 in bar 19
+    # 2026-11-27, two voice + piano songs: one changed to homr's 3/4 partway through bar 13 and the other to 4/4 in bar 19
     pages = [(1, homr071_song_page(tmp_path / "p01.musicxml", (6, 8), True, ["CDEFGA"])),
              (2, homr071_song_page(tmp_path / "p02.musicxml", (3, 4), False, ["CDEFGA"]))]
     out = tmp_path / "result.musicxml"
