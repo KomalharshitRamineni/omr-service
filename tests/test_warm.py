@@ -84,3 +84,35 @@ def test_warm_up_starts_homr_processes_before_the_first_page(store, settings, tm
         assert len(servers) == 2 and all(s.proc is not None and s.proc.poll() is None for s in servers)
     finally:
         homr.close()
+
+
+def test_warm_up_queues_one_message_per_warm_worker(settings, store):
+    from omr_service.app import create_app
+    from fastapi.testclient import TestClient
+
+    with TestClient(create_app(replace(settings, warm_workers=3), store)) as client:
+        assert client.post("/warm").json() == {"warming": True}
+    assert queued(store) == [jobs.WARM_MESSAGE] * 3
+
+
+def test_a_worker_keeps_one_warm_up_message_and_leaves_the_rest(store, settings, monkeypatch):
+    from omr_service import worker
+    monkeypatch.setattr(worker, "WARM_RELEASE_S", 0)  # visible again at once, for the second worker below
+    store.send(jobs.WARM_MESSAGE)
+    store.send(jobs.WARM_MESSAGE)
+    first = Stay()
+    assert process_next(store, settings, stay=first) and first.active()
+    assert process_next(store, settings, stay=first)  # received, but left on the queue
+    assert store.queue_length() == 1
+    second = Stay()
+    assert process_next(store, settings, stay=second) and second.active()
+    assert store.queue_length() == 0
+
+
+def test_a_released_warm_up_message_stays_hidden_for_a_moment(store, settings):
+    store.send(jobs.WARM_MESSAGE)
+    store.send(jobs.WARM_MESSAGE)
+    stay = Stay()
+    assert process_next(store, settings, stay=stay)
+    assert process_next(store, settings, stay=stay)
+    assert store.receive(60) is None  # not handed straight back to the same worker

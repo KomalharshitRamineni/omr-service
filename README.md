@@ -25,7 +25,7 @@ Job status:
 {"id": "b5f84d…", "status": "running", "pages_total": 2, "pages_done": 1, "error": null, "warnings": [], "check_bars": []}
 ```
 
-Call `POST /warm` when the upload page opens. A worker takes about 25 s to start (pulling the image and starting the container), so it starts while the user chooses the PDF; it then waits `WARM_WAIT_SECONDS` for pages before stopping. At most one is started per `WARM_EVERY_SECONDS`, however many pages are opened. Without it, an upload waits for a worker to start.
+Call `POST /warm` when the upload page opens. A worker takes about 25 s to start (pulling the image and starting the container), so `WARM_WORKERS` workers start while the user chooses the PDF; each then waits `WARM_WAIT_SECONDS` for pages before stopping. At most one warm-up is started per `WARM_EVERY_SECONDS`, however many pages are opened. Without it, an upload waits for workers to start.
 
 `status` goes `queued` → `running` → `done` or `failed`. Pages homr can't read are skipped and listed in `warnings`. So is a time signature the score does not print at the start: the service then writes the shortest usual time signature that most bars fit in, and says it is a guess. A job fails only if no page can be read. Once `done`, `check_bars` lists the bars (numbered from 1, as in the MusicXML) that hold more beats than their time signature: almost certainly misread, so the first places to correct. It does not list every error.
 
@@ -77,7 +77,8 @@ Every limit is a setting. The defaults are deliberately generous while we test; 
 | `BLOB_CONTAINER` / `QUEUE_NAME` | `jobs` / `omr-pages` |
 | `AZURE_CLIENT_ID` | in Azure, the managed identity's client ID; locally, sign-in comes from `az login` |
 | `WORK_DIR` | the system temp folder (temporary files while converting) |
-| `WARM_WAIT_SECONDS` / `WARM_EVERY_SECONDS` | `60` / `60` (how long a worker started by `POST /warm` waits for pages; at most one such worker per this many seconds) |
+| `WARM_WAIT_SECONDS` / `WARM_EVERY_SECONDS` | `60` / `60` (how long a worker started by `POST /warm` waits for pages; at most one warm-up per this many seconds) |
+| `WARM_WORKERS` | `1` (workers one `POST /warm` starts, one warm-up message each; each costs about 90 s of a worker if no PDF follows) |
 
 ## Run locally
 
