@@ -30,10 +30,14 @@ IMAGE=$ACR.azurecr.io/omr-service:$TAG
 # the container's CPUs. With the thread count set per process (homr_runner), 2 pages at once on 4 CPUs took
 # 55 s for 5 test pages against 143 s for one page at a time on 2 CPUs (laptop under a CPU limit, 2026-11-13).
 # Checking every 5 s instead of 30 s shortened the wait before a job starts from about 55 s to about 31 s.
+# One page per worker (each page its own worker, 4 threads) and a 2 s check, against 2 pages per worker and
+# 5 s, on the test stack (2026-12-02): 2 pages 72.6 -> 59.3 s, 5 pages about 12% faster, the same MusicXML,
+# about 1.6x the cost per PDF. Live since 2026-12-03. Step 8 does not change the trigger's pages per worker
+# (queueLength); only step 7 sets it, so change it on the job as well if PAGE_WORKERS changes.
 WORKER_CPU=4
 WORKER_MEMORY=8Gi
-PAGE_WORKERS=2
-QUEUE_POLL_S=5
+PAGE_WORKERS=1
+QUEUE_POLL_S=2
 MAX_WORKERS=10
 
 az() { command az "$@" --subscription "$SUB"; }
