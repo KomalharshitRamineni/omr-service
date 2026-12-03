@@ -3,8 +3,9 @@
 Each job has jobs/<id>/input.pdf, jobs/<id>/status.json and, once done, jobs/<id>/result.musicxml. Each page
 is its own message on the queue, so several workers can read the pages of one PDF at the same time. A worker
 writes pages/pNN.start when it starts a page and pages/pNN.musicxml (or pages/pNN.error, the reason it was
-skipped) when it finishes; whoever finishes the last page joins them (worker.py). Only the API (on upload) and
-the joining worker write status.json; while a job runs, its progress is read from the page files."""
+skipped) when it finishes, after pages/pNN.timing; whoever finishes the last page joins them (worker.py). Only
+the API (on upload) and the joining worker write status.json; while a job runs, its progress is read from the page
+files. status.json keeps fields that are not public (PUBLIC_FIELDS), such as the pages' timings."""
 
 import json
 import re
@@ -27,7 +28,7 @@ def blob(job_id, name):
 
 
 def page_blob(job_id, page, kind):
-    """kind: "start", "musicxml" (the page as homr read it) or "error" (why it was skipped)."""
+    """kind: "start", "musicxml" (the page as homr read it), "error" (why it was skipped) or "timing"."""
     return blob(job_id, f"pages/p{page:03d}.{kind}")
 
 

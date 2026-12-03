@@ -12,10 +12,17 @@ retries the page, up to MAX_ATTEMPTS deliveries; after that the page is skipped.
 joining, the job stays "running" (the join is not retried).
 
 A warm-up message (POST /warm, sent when the upload page opens) starts a worker ahead of an upload: the worker
-that takes it starts its homr processes and waits up to WARM_WAIT_SECONDS for pages before exiting."""
+that takes it starts its homr processes and waits up to WARM_WAIT_SECONDS for pages before exiting.
 
+Each page's timing (which worker read it, how long that worker had been running, seconds spent fetching the PDF,
+rendering and in homr, and whether the page started a homr process) is stored as pages/pNNN.timing, logged, and
+copied into status.json by the joining worker with the join's own time. It is not in the public status."""
+
+import json
 import logging
+import os
 import shutil
+import socket
 import sys
 import tempfile
 import threading
@@ -24,10 +31,12 @@ from pathlib import Path
 
 from . import jobs
 from .config import Settings
-from .pipeline import ConversionError, Homr, convert_page, join_pages
+from .pipeline import ConversionError, Homr, convert_page, join_pages, seconds_since
 from .storage import make_store
 
 log = logging.getLogger("omr.worker")
+WORKER = os.environ.get("CONTAINER_APP_REPLICA_NAME") or socket.gethostname()  # in Azure, the job execution's replica
+STARTED = time.time()
 
 
 class Stay:
@@ -56,6 +65,32 @@ def _work_dir(settings):
     return Path(tempfile.mkdtemp(dir=settings.work_dir))
 
 
+def save_timing(store, job_id, page, timings, ok):
+    """Stores a page's timing before its result, so the worker that joins the pages finds it. Never fails the page."""
+    timings.update(ok=ok, started=round(timings["started"], 2), finished=round(time.time(), 2))
+    log.info("job %s page %d timing %s", job_id, page, json.dumps(timings))
+    try:
+        store.put(jobs.page_blob(job_id, page, "timing"), json.dumps(timings).encode(), "application/json")
+    except Exception:
+        log.exception("job %s page %d: timing not saved", job_id, page)
+
+
+def page_timings(store, job_id, pages, created):
+    """The stored timings of the given pages, each with its start counted from the upload (after_upload_s)."""
+    found = []
+    try:
+        for page in sorted(pages):
+            data = store.get(jobs.page_blob(job_id, page, "timing"))
+            if data:
+                timing = json.loads(data)
+                if created:
+                    timing["after_upload_s"] = round(timing["started"] - created, 2)
+                found.append({"page": page, **timing})
+    except Exception:
+        log.exception("job %s: timings not read", job_id)
+    return found
+
+
 def join_if_complete(store, settings, job_id):
     """Joins the job's pages if all are finished and no other worker has started joining them."""
     status = jobs.load(store, job_id)
@@ -68,6 +103,8 @@ def join_if_complete(store, settings, job_id):
     if not store.create(jobs.blob(job_id, "join.lock")):
         return  # another worker finished a page at the same moment and is joining
     status["pages_done"] = len(finished)
+    status["page_timings"] = page_timings(store, job_id, finished, status.get("created"))
+    clock = time.perf_counter()
     work = _work_dir(settings)
     try:
         results, failures = {}, {}
@@ -81,6 +118,7 @@ def join_if_complete(store, settings, job_id):
                 failures[page] = store.get(jobs.page_blob(job_id, page, "error")).decode()
         try:
             result, warnings, check_bars = join_pages(results, failures, work / "result.musicxml")
+            status["join_s"] = seconds_since(clock)
         except ConversionError as ex:
             skipped = [f"page {page} skipped: {failures[page]}" for page in sorted(failures)]
             finish(store, status, error=str(ex), warnings=skipped)
@@ -104,19 +142,27 @@ def convert_one_page(store, settings, homr, message, job_id, page):
         store.delete(message)
         return
     store.put(jobs.page_blob(job_id, page, "start"), b"")
+    timings = {"worker": WORKER, "worker_up_s": round(time.time() - STARTED, 2), "attempt": message.dequeue_count,
+               "started": time.time()}
     work = _work_dir(settings)
     try:
         pdf = work / "input.pdf"
+        clock = time.perf_counter()
         pdf.write_bytes(store.get(jobs.blob(job_id, "input.pdf")))
+        timings["get_s"] = seconds_since(clock)
         try:
-            xml = convert_page(pdf, page, work, settings, homr)
-            store.put(jobs.page_blob(job_id, page, "musicxml"), xml.read_bytes(), jobs.MUSICXML_TYPE)
+            xml = convert_page(pdf, page, work, settings, homr, timings)
         except ConversionError as ex:
+            save_timing(store, job_id, page, timings, ok=False)
             store.put(jobs.page_blob(job_id, page, "error"), str(ex).encode())
+        else:
+            save_timing(store, job_id, page, timings, ok=True)
+            store.put(jobs.page_blob(job_id, page, "musicxml"), xml.read_bytes(), jobs.MUSICXML_TYPE)
     except Exception:
         log.exception("job %s page %d failed on attempt %d", job_id, page, message.dequeue_count)
         if message.dequeue_count < settings.max_attempts:
             return  # the message reappears after its lease and is retried
+        save_timing(store, job_id, page, timings, ok=False)
         store.put(jobs.page_blob(job_id, page, "error"), b"internal error")
     finally:
         shutil.rmtree(work, ignore_errors=True)

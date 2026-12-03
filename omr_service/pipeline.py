@@ -9,6 +9,7 @@ import os
 import queue
 import subprocess
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
@@ -70,8 +71,10 @@ class HomrServer:
     def __init__(self, cmd, threads, log_path, use_gpu=False):
         self.cmd, self.threads, self.log_path, self.use_gpu = cmd, threads, Path(log_path), use_gpu
         self.proc = None
+        self.pages = 0  # pages sent to the current process; homr loads its models during the first
 
     def _start(self):
+        self.pages = 0
         self.log_path.parent.mkdir(parents=True, exist_ok=True)
         self._log = open(self.log_path, "wb")
         self.proc = subprocess.Popen(self.cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self._log,
@@ -90,8 +93,12 @@ class HomrServer:
         if self.proc is None or self.proc.poll() is not None:
             self._start()
 
-    def convert(self, png, timeout):
+    def convert(self, png, timeout, timings=None):
+        new = self.proc is None or self.proc.poll() is not None
         self.start()
+        self.pages += 1
+        if timings is not None:
+            timings.update(homr_process_new=new, homr_page_in_process=self.pages)
         try:
             self.proc.stdin.write(f"{png}\n")
             self.proc.stdin.flush()
@@ -130,13 +137,16 @@ class Homr:
                 self._idle.put(HomrServer(settings.homr_server_cmd, settings.homr_threads,
                                           settings.work_dir / f"homr-{os.getpid()}-{n}.log", settings.use_gpu))
 
-    def convert(self, png):
+    def convert(self, png, timings=None):
+        """timings, if given, records whether the page started a homr process and which page of it this was."""
         s = self.settings
         if not s.homr_server_cmd:
+            if timings is not None:
+                timings.update(homr_process_new=True, homr_page_in_process=1)
             return run_homr(png, s.homr_cmd, s.page_timeout_s, s.homr_threads, s.use_gpu)
         server = self._idle.get()
         try:
-            return server.convert(png, s.page_timeout_s)
+            return server.convert(png, s.page_timeout_s, timings)
         finally:
             self._idle.put(server)
 
@@ -160,16 +170,30 @@ class Homr:
             self._idle.get().close()
 
 
-def convert_page(pdf, page, work_dir, settings, homr):
-    """Renders one page and reads it; returns the page's MusicXML file. Raises ConversionError if homr can't."""
+def seconds_since(clock):
+    return round(time.perf_counter() - clock, 2)
+
+
+def convert_page(pdf, page, work_dir, settings, homr, timings=None):
+    """Renders one page and reads it; returns the page's MusicXML file. Raises ConversionError if homr can't.
+    timings, if given, gets the seconds spent rendering (render_s) and in homr (homr_s), and what Homr.convert
+    records."""
+    timings = {} if timings is None else timings
     page_dir = Path(work_dir) / f"p{page:02d}"
     page_dir.mkdir(parents=True, exist_ok=True)
     png = page_dir / f"p{page:02d}.png"
+    clock = time.perf_counter()
     try:
         render_page(pdf, page, png, settings.render_dpi)
     except subprocess.CalledProcessError as ex:
         raise ConversionError(f"could not render the page ({_last_line(ex.stderr.decode(errors='replace'))})")
-    return homr.convert(png)
+    finally:
+        timings["render_s"] = seconds_since(clock)
+    clock = time.perf_counter()
+    try:
+        return homr.convert(png, timings)
+    finally:
+        timings["homr_s"] = seconds_since(clock)
 
 
 def join_pages(results, failures, out_path):
