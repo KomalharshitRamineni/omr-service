@@ -4,7 +4,8 @@ homr creates its ONNX Runtime sessions without a thread count, so ONNX Runtime s
 can see. In a container that may use fewer CPUs than the host has, those threads compete for the container's
 share and every page takes longer (2026-11-13, with homr under a 2-CPU limit: 5 pages in 143 s with the default
 threads, 87 s with 2 threads, the same MusicXML). This runner gives every session homr creates
-intra_op_num_threads = HOMR_ORT_THREADS (and one inter-op thread). homr itself is not modified.
+intra_op_num_threads = HOMR_ORT_THREADS (and one inter-op thread). It also installs homr_speedups (a faster way to
+group overlapping shapes, with the same result). homr itself is not modified.
 """
 
 import os
@@ -28,6 +29,10 @@ class _ThreadLimitedSession(_Session):
 ort.InferenceSession = _ThreadLimitedSession
 
 from homr import main as homr_main  # noqa: E402  (imported after the patch, so homr's sessions use it)
+
+from . import homr_speedups  # noqa: E402
+
+homr_speedups.install()
 
 if __name__ == "__main__":
     sys.exit(homr_main.main())
