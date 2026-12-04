@@ -78,6 +78,7 @@ Every limit is a setting. The defaults are deliberately generous while we test; 
 | `AZURE_CLIENT_ID` | in Azure, the managed identity's client ID; locally, sign-in comes from `az login` |
 | `WORK_DIR` | the system temp folder (temporary files while converting) |
 | `WARM_WAIT_SECONDS` / `WARM_EVERY_SECONDS` | `60` / `60` (how long a worker started by `POST /warm` waits for pages; at most one such worker per this many seconds) |
+| `WARM_QUEUE_NAME` / `WARM_WORKERS` | not set / `1` (with a warm-up queue, `POST /warm` puts `WARM_WORKERS` messages on it, and each worker takes at most one as it starts, so that many workers wait for pages; the worker job needs a scale rule on that queue too) |
 
 ## Run locally
 

@@ -30,6 +30,8 @@ class AzureStore:
             .get_container_client(settings.blob_container)
         self._queue = QueueClient(f"https://{account}.queue.core.windows.net", settings.queue_name,
                                   credential=credential)
+        self._warm = QueueClient(f"https://{account}.queue.core.windows.net", settings.warm_queue_name,
+                                 credential=credential) if settings.warm_queue_name else None
 
     def put(self, name, data, content_type="application/octet-stream"):
         from azure.storage.blob import ContentSettings
@@ -72,6 +74,16 @@ class AzureStore:
     def queue_length(self):
         return self._queue.get_queue_properties().approximate_message_count
 
+    def send_warm(self, text, ttl_s):
+        self._warm.send_message(text, time_to_live=ttl_s)
+
+    def take_warm(self):
+        """Takes one message off the warm-up queue; True if there was one."""
+        for msg in self._warm.receive_messages(max_messages=1, visibility_timeout=30):
+            self._warm.delete_message(msg)
+            return True
+        return False
+
 
 def _with_mtime(path):
     try:
@@ -87,8 +99,9 @@ class LocalStore:
     def __init__(self, root):
         self._blobs = Path(root) / "blobs"
         self._queue = Path(root) / "queue"
-        self._blobs.mkdir(parents=True, exist_ok=True)
-        self._queue.mkdir(parents=True, exist_ok=True)
+        self._warm = Path(root) / "warm-queue"  # local warm-up messages do not expire
+        for folder in (self._blobs, self._queue, self._warm):
+            folder.mkdir(parents=True, exist_ok=True)
 
     def put(self, name, data, content_type=None):
         path = self._blobs / name
@@ -142,6 +155,18 @@ class LocalStore:
 
     def queue_length(self):
         return sum(1 for _ in self._queue.iterdir())
+
+    def send_warm(self, text, ttl_s):
+        (self._warm / uuid.uuid4().hex).write_text(text)
+
+    def take_warm(self):
+        for path in sorted(self._warm.iterdir()):
+            try:
+                path.unlink()  # only one process can remove it
+                return True
+            except FileNotFoundError:
+                continue
+        return False
 
 
 def make_store(settings):

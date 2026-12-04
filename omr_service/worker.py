@@ -12,7 +12,9 @@ retries the page, up to MAX_ATTEMPTS deliveries; after that the page is skipped.
 joining, the job stays "running" (the join is not retried).
 
 A warm-up message (POST /warm, sent when the upload page opens) starts a worker ahead of an upload: the worker
-that takes it starts its homr processes and waits up to WARM_WAIT_SECONDS for pages before exiting.
+that takes it starts its homr processes and waits up to WARM_WAIT_SECONDS for pages before exiting. With a
+warm-up queue (WARM_QUEUE_NAME), one warm-up sends WARM_WORKERS messages there, and each worker takes at most one
+as it starts.
 
 Each page's timing (which worker read it, how long that worker had been running, seconds spent fetching the PDF,
 rendering and in homr, and whether the page started a homr process) is stored as pages/pNNN.timing, logged, and
@@ -224,8 +226,13 @@ def drain(store, settings, homr, stay=None, max_errors=3):
 
 
 def run(store, settings, homr, watch=False):
-    """Converts pages until the queue is empty and no warm-up wait is running (or forever with watch)."""
+    """Converts pages until the queue is empty and no warm-up wait is running (or forever with watch). With a
+    warm-up queue, the worker first takes at most one warm-up message from it, and only now, as it starts: a
+    worker that is already waiting never takes another, so each worker a warm-up starts keeps one."""
     stay = Stay()
+    if settings.warm_queue_name and store.take_warm():
+        stay.extend(settings.warm_wait_s)
+        homr.start()
     while True:
         # PAGE_WORKERS pages at once, each with its own homr process from the pool
         threads = [threading.Thread(target=drain, args=(store, settings, homr, stay))

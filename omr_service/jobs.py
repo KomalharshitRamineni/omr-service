@@ -57,16 +57,23 @@ def is_warm(text):
         return False
 
 
+WARM_TTL_S = 120  # a worker starts in about 30 s; a warm-up message no worker took by then is dropped
+
+
 def warm(store, settings):
-    """Queues a warm-up message, which starts a worker that then waits for pages (worker.py). Not sent while
-    pages are queued or being read (workers are starting anyway), nor more than once per WARM_EVERY_SECONDS.
-    Returns True if sent."""
+    """Starts workers that then wait for pages (worker.py): WARM_WORKERS messages on the warm-up queue if there
+    is one (WARM_QUEUE_NAME), otherwise one on the page queue. Not sent while pages are queued or being read
+    (workers are starting anyway), nor more than once per WARM_EVERY_SECONDS. Returns True if sent."""
     if store.queue_length() > 0:
         return False
     window = int(time.time() // settings.warm_every_s)
     if not store.create(f"warm/{window}"):  # another caller warmed in this window
         return False
-    store.send(WARM_MESSAGE)
+    if settings.warm_queue_name:
+        for _ in range(settings.warm_workers):
+            store.send_warm(WARM_MESSAGE, WARM_TTL_S)
+    else:
+        store.send(WARM_MESSAGE)
     return True
 
 

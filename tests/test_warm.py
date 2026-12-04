@@ -84,3 +84,38 @@ def test_warm_up_starts_homr_processes_before_the_first_page(store, settings, tm
         assert len(servers) == 2 and all(s.proc is not None and s.proc.poll() is None for s in servers)
     finally:
         homr.close()
+
+
+def test_with_a_warm_up_queue_one_warm_up_sends_warm_workers_messages_there(settings, store):
+    from fastapi.testclient import TestClient
+
+    from omr_service.app import create_app
+
+    settings = replace(settings, warm_queue_name="omr-warm", warm_workers=3)
+    with TestClient(create_app(settings, store)) as client:
+        assert client.post("/warm").json() == {"warming": True}
+    assert queued(store) == []  # nothing on the page queue
+    assert [store.take_warm() for _ in range(4)] == [True, True, True, False]
+
+
+def test_each_worker_a_warm_up_starts_keeps_one_message(store, settings):
+    settings = replace(settings, warm_queue_name="omr-warm", warm_wait_s=2)
+    store.send_warm(jobs.WARM_MESSAGE, 120)
+    store.send_warm(jobs.WARM_MESSAGE, 120)
+    started = time.time()
+    workers = [threading.Thread(target=run, args=(store, settings, Homr(settings))) for _ in range(2)]
+    for worker in workers:
+        worker.start()
+    time.sleep(0.5)
+    store.send_warm(jobs.WARM_MESSAGE, 120)  # a later warm-up: left for a worker that starts after it
+    for worker in workers:
+        worker.join(timeout=10)
+    assert time.time() - started >= 2  # both waited for pages
+    assert store.take_warm() and not store.take_warm()  # the waiting workers did not take the later message
+
+
+def test_a_worker_with_no_warm_up_message_left_exits_on_an_empty_queue(store, settings):
+    settings = replace(settings, warm_queue_name="omr-warm")
+    started = time.time()
+    run(store, settings, Homr(settings))
+    assert time.time() - started < 1

@@ -113,3 +113,9 @@ class Settings:
     warm_wait_s: int = field(default_factory=lambda: _int("WARM_WAIT_SECONDS", 60))
     # at most one warm-up message per this many seconds, however many pages are opened
     warm_every_s: int = field(default_factory=lambda: max(1, _int("WARM_EVERY_SECONDS", 60)))
+    # With WARM_QUEUE_NAME set, a warm-up queues WARM_WORKERS messages on that queue instead of one on the page
+    # queue, and every worker takes at most one of them as it starts, so each worker the warm-up starts waits
+    # for pages (the worker job needs a scale rule on that queue too). Each costs about 90 s of a worker if no
+    # PDF follows.
+    warm_queue_name: str = field(default_factory=lambda: os.environ.get("WARM_QUEUE_NAME", ""))
+    warm_workers: int = field(default_factory=lambda: max(1, _int("WARM_WORKERS", 1)))
