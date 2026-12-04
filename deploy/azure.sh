@@ -42,7 +42,11 @@ WORKER_CPU=4
 WORKER_MEMORY=8Gi
 PAGE_WORKERS=1
 QUEUE_POLL_S=2
-MAX_WORKERS=10
+# Up to 20 page workers at once on live (was 10 until 2026-12-04): PDFs of up to 10 pages never need more than 10,
+# so they cost the same; longer ones are read in about half as many rounds for a few more worker starts (~0.33p
+# each). The environment allows 100 cores: 20 live workers (80) + 4 test workers (16) + the two APIs (1) fit.
+MAX_WORKERS=20
+TEST_MAX_WORKERS=4
 # workers one warm-up starts: on the test stack (2026-12-04), 5 pages uploaded 30 s after the warm-up took 45 s
 # with 3 and 30 s with 5, against 63 s with 1; each costs about 1.15p per page opening, PDF or not
 WARM_WORKERS=3
@@ -50,7 +54,7 @@ WARM_WORKERS=3
 az() { command az "$@" --subscription "$SUB"; }
 identity() { az identity show -g $RG -n $ID --query "$1" -o tsv; }
 
-# page_job <job> <queue> <warm queue>: creates a page worker job that reads <queue> (step 7, step 12)
+# page_job <job> <queue> <warm queue> <max workers>: creates a page worker job that reads <queue> (step 7, step 12)
 page_job() {
     yaml=$(mktemp --suffix .yaml)
     cat > "$yaml" <<EOF
@@ -73,7 +77,7 @@ properties:
       replicaCompletionCount: 1
       scale:
         minExecutions: 0
-        maxExecutions: $MAX_WORKERS
+        maxExecutions: $4
         pollingInterval: $QUEUE_POLL_S
         rules:
           - name: queue
@@ -162,7 +166,7 @@ case ${1:?give a step number} in
 7)  # page worker: a Container Apps job started by queue messages (checked every $QUEUE_POLL_S s), one run per
     # PAGE_WORKERS pages waiting, up to MAX_WORKERS runs; each run converts pages until the queue is empty.
     # Retries come from the queue (MAX_ATTEMPTS), not from the job.
-    page_job $JOB $QUEUE $WARM_QUEUE ;;
+    page_job $JOB $QUEUE $WARM_QUEUE $MAX_WORKERS ;;
 
 8)  # update after a commit: build the image, point the API and the page worker at it, apply the worker settings
     # (the scale rules themselves, queueLength and the warm-up rule, are only written by step 7)
@@ -196,15 +200,15 @@ case ${1:?give a step number} in
     az storage queue create -n $TEST_QUEUE --account-name $SA --auth-mode login -o none
     az storage queue create -n $TEST_WARM_QUEUE --account-name $SA --auth-mode login -o none
     if az containerapp job show -g $RG -n $TEST_JOB -o none 2>/dev/null; then
-        az containerapp job update -g $RG -n $TEST_JOB --image "$IMAGE" -o none
+        az containerapp job update -g $RG -n $TEST_JOB --image "$IMAGE" --max-executions $TEST_MAX_WORKERS -o none
     else
-        page_job $TEST_JOB $TEST_QUEUE $TEST_WARM_QUEUE
+        page_job $TEST_JOB $TEST_QUEUE $TEST_WARM_QUEUE $TEST_MAX_WORKERS
     fi
     az containerapp update -g $RG -n $TEST_API --image "$IMAGE" \
         --set-env-vars QUEUE_NAME=$TEST_QUEUE WARM_QUEUE_NAME=$TEST_WARM_QUEUE WARM_WORKERS=$WARM_WORKERS -o none ;;
 
-13) # switch the live API and page worker to an image already built (step 12), keeping their settings
-    az containerapp job update -g $RG -n $JOB --image "$IMAGE" -o none
+13) # switch the live API and page worker to an image already built (step 12), keeping their other settings
+    az containerapp job update -g $RG -n $JOB --image "$IMAGE" --max-executions $MAX_WORKERS -o none
     az containerapp update -g $RG -n $API --image "$IMAGE" \
         --set-env-vars QUEUE_NAME=$QUEUE WARM_QUEUE_NAME=$WARM_QUEUE WARM_WORKERS=$WARM_WORKERS -o none ;;
 
