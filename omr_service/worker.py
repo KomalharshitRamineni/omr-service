@@ -11,9 +11,8 @@ A page's message stays on the queue, hidden, while the page is read, and is dele
 retries the page, up to MAX_ATTEMPTS deliveries; after that the page is skipped. If the worker stops while
 joining, the job stays "running" (the join is not retried).
 
-A warm-up (POST /warm, sent when the upload page opens) queues WARM_WORKERS messages, which start that many
-workers ahead of an upload: each worker takes one, starts its homr processes and waits up to WARM_WAIT_SECONDS
-for pages before exiting.
+A warm-up message (POST /warm, sent when the upload page opens) starts a worker ahead of an upload: the worker
+that takes it starts its homr processes and waits up to WARM_WAIT_SECONDS for pages before exiting.
 
 Each page's timing (which worker read it, how long that worker had been running, seconds spent fetching the PDF,
 rendering and in homr, and whether the page started a homr process) is stored as pages/pNNN.timing, logged, and
@@ -38,13 +37,10 @@ from .storage import make_store
 log = logging.getLogger("omr.worker")
 WORKER = os.environ.get("CONTAINER_APP_REPLICA_NAME") or socket.gethostname()  # in Azure, the job execution's replica
 STARTED = time.time()
-# A worker keeps one warm-up message; another it receives is made visible again after this many seconds, for one
-# of the other workers the same warm-up started
-WARM_RELEASE_S = 2
 
 
 class Stay:
-    """Until when a worker waits for pages on an empty queue, after taking a warm-up message (one per worker)."""
+    """Until when a worker waits for pages on an empty queue, after a warm-up message."""
 
     def __init__(self):
         self._until = 0.0
@@ -180,9 +176,6 @@ def process_next(store, settings, homr=None, stay=None):
     if not message:
         return False
     if jobs.is_warm(message.text):
-        if stay is not None and stay.active():  # this worker already waits: leave the message to another worker
-            store.extend(message, WARM_RELEASE_S)
-            return True
         store.delete(message)
         if stay is not None:
             stay.extend(settings.warm_wait_s)

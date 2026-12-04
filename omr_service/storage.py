@@ -54,9 +54,8 @@ class AzureStore:
     def list(self, prefix):
         return [b.name for b in self._blobs.list_blobs(name_starts_with=prefix)]
 
-    def send(self, text, ttl_s=None):
-        """ttl_s: seconds until the message expires unread (Azure's default, 7 days, if None)."""
-        self._queue.send_message(text, time_to_live=ttl_s)
+    def send(self, text):
+        self._queue.send_message(text)
 
     def receive(self, visibility_s):
         for msg in self._queue.receive_messages(max_messages=1, visibility_timeout=visibility_s):
@@ -116,7 +115,7 @@ class LocalStore:
         return sorted(str(p.relative_to(self._blobs)) for p in self._blobs.glob(prefix + "*")
                       if p.is_file() and not p.name.endswith(".tmp"))
 
-    def send(self, text, ttl_s=None):  # local messages do not expire
+    def send(self, text):
         (self._queue / f"{uuid.uuid4().hex}__0__0").write_text(text)
 
     def receive(self, visibility_s):

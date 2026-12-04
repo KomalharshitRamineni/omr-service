@@ -111,8 +111,5 @@ class Settings:
     # POST /warm (the upload page opening) queues a warm-up message: the worker it starts waits this long for
     # pages, so a PDF uploaded meanwhile does not wait for a worker to start
     warm_wait_s: int = field(default_factory=lambda: _int("WARM_WAIT_SECONDS", 60))
-    # at most one warm-up per this many seconds, however many pages are opened
+    # at most one warm-up message per this many seconds, however many pages are opened
     warm_every_s: int = field(default_factory=lambda: max(1, _int("WARM_EVERY_SECONDS", 60)))
-    # workers one warm-up starts (one warm-up message each), so the first pages of a PDF do not wait for workers
-    # to start; each costs about 90 s of a worker if no PDF follows
-    warm_workers: int = field(default_factory=lambda: max(1, _int("WARM_WORKERS", 1)))
