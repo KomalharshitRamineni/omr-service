@@ -27,6 +27,7 @@ look first. On three pieces checked against the original Sibelius files (2026-11
 were misread; it misses errors that do not over-fill a bar.
 """
 
+import copy
 import xml.etree.ElementTree as ET
 
 from music21 import clef, converter, defaults, key, metadata, meter, note, stream
@@ -188,13 +189,54 @@ def join(pages):
     return out, warnings
 
 
+def _last_in_bar(m, cls):
+    """The last object of class cls in bar m by its position in the bar (None if none)."""
+    found = None
+    for obj in m.recurse().getElementsByClass(cls):
+        if found is None or obj.getOffsetInHierarchy(m) >= found.getOffsetInHierarchy(m):
+            found = obj
+    return found
+
+
+def _bars_in_context(part):
+    """Each bar of part with the time signature and the clef in force where it starts, found in one pass.
+
+    music21 looks these up for every bar (and every beam group) by searching the whole part, and rebuilds its
+    index of the part each time beams are written, so the join's time grew with the square of the score's length
+    (laptop, 2026-12-04: 20 pages 15 s, 40 pages 62 s, almost all of it in makeBeams and check_bars)."""
+    time = clef_ = None
+    bars = []
+    for m in part.getElementsByClass(stream.Measure):
+        bars.append((m, time, clef_))
+        time = _last_in_bar(m, meter.TimeSignature) or time
+        clef_ = _last_in_bar(m, clef.Clef) or clef_
+    return bars
+
+
+def _make_beams(m, time, clef_):
+    """m.makeBeams, with the time signature and clef in force put into the bar while it runs (when the bar has none
+    at its start), so music21 finds them there instead of searching the whole part: the same beams and stems."""
+    added = []
+    if m.timeSignature is None and time is not None:
+        added.append(copy.deepcopy(time))
+    if m.clef is None and clef_ is not None:
+        added.append(copy.deepcopy(clef_))
+    for obj in added:
+        m.insert(0, obj)
+    try:
+        m.makeBeams(inPlace=True)
+    finally:
+        for obj in added:
+            m.remove(obj)
+
+
 def _notate(score):
     """Accidentals, beams and tuplet brackets, bar by bar."""
     for part in score.parts:
         part.makeAccidentals(inPlace=True)
-        for m in part.getElementsByClass(stream.Measure):
+        for m, time, clef_ in _bars_in_context(part):
             try:
-                m.makeBeams(inPlace=True)
+                _make_beams(m, time, clef_)
             except Exception:  # an over-filled bar: keep it as homr read it
                 pass
             for container in [m, *m.voices]:
@@ -206,11 +248,11 @@ def check_bars(score):
     one rest is skipped: a whole-bar rest is drawn the same in every metre, and homr reads it as 4 beats."""
     bars = set()
     for part in score.parts:
-        for m in part.getElementsByClass(stream.Measure):
+        for m, in_force, _ in _bars_in_context(part):
             items = list(m.recurse().notesAndRests)
             if len(items) == 1 and isinstance(items[0], note.Rest):
                 continue
-            time = m.timeSignature or m.getContextByClass(meter.TimeSignature)
+            time = m.timeSignature or in_force
             if time and m.highestTime > time.barDuration.quarterLength + 1e-6:
                 bars.add(m.number)
     return sorted(bars)

@@ -1,10 +1,10 @@
 import re
 
 from helpers import make_pdf, run_worker, upload
-from music21 import converter, meter, stream
+from music21 import clef, converter, meter, stream
 
 from omr_service import jobs, pipeline
-from omr_service.join import write_joined
+from omr_service.join import _bars_in_context, write_joined
 
 QUAVER = "<note><pitch><step>{}</step><octave>4</octave></pitch><duration>1</duration><type>eighth</type></note>"
 WHOLE_REST = "<note><rest/><duration>8</duration><type>whole</type></note>"  # as homr reads a whole-bar rest
@@ -226,7 +226,32 @@ def test_a_bar_that_cannot_be_beamed_is_kept(tmp_path, monkeypatch):
              (2, page(tmp_path / "p02.musicxml", False, [quavers("GABC")]))]
     out = tmp_path / "result.musicxml"
     assert write_joined(pages, out) == ([], [])
-    assert len(converter.parse(out).parts[0].getElementsByClass(stream.Measure)) == 2
+    score = converter.parse(out)
+    assert len(score.parts[0].getElementsByClass(stream.Measure)) == 2
+    # the time signature and clef lent to the bar while it is beamed are taken out again
+    assert len(list(score.recurse().getElementsByClass(meter.TimeSignature))) == 1
+    assert len(list(score.recurse().getElementsByClass(clef.Clef))) == 1
+
+
+def test_each_bar_gets_the_time_signature_and_clef_in_force_where_it_starts(tmp_path):
+    bass = "<attributes><clef><sign>F</sign><line>4</line></clef></attributes>"
+    pages = [(1, page(tmp_path / "p01.musicxml", True, [quavers("CDEF"), bass + quavers("GABC"), quavers("DEFG")]))]
+    out = tmp_path / "result.musicxml"
+    write_joined(pages, out)
+    bars = _bars_in_context(converter.parse(out).parts[0])
+    assert [b[1] is None for b in bars] == [True, False, False]  # bar 1 states its own
+    assert [type(b[2]).__name__ if b[2] else None for b in bars] == [None, "TrebleClef", "BassClef"]
+
+
+def test_a_long_score_is_beamed_and_listed_as_before(tmp_path):
+    pages = [(n, page(tmp_path / f"p{n:02d}.musicxml", n == 1, [quavers("CDEF"), quavers("GABCD")] * 5))
+             for n in range(1, 31)]
+    out = tmp_path / "result.musicxml"
+    warnings, check = write_joined(pages, out)
+    assert check == list(range(2, 301, 2))  # every second bar holds 5 quavers in 2/4
+    score = converter.parse(out)
+    assert len(score.parts[0].getElementsByClass(stream.Measure)) == 300
+    assert len(list(score.recurse().getElementsByClass(meter.TimeSignature))) == 1
 
 
 def test_a_join_failure_fails_the_job_at_once(client, store, settings, monkeypatch):
