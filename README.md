@@ -68,7 +68,7 @@ Every limit is a setting. The defaults are deliberately generous while we test; 
 | `HOMR_CMD` | not set: homr stays loaded between pages (`omr_service.homr_server`). Set, homr is started for every page with this command; `HOMR_SERVER=0` does the same with `omr_service.homr_runner` |
 | `USE_GPU` | `0` (`1` lets homr use the worker's GPU) |
 | `PAGE_WORKERS` | `1` (pages one worker converts at the same time; the Azure workers use `1` on 4 vCPU, so every page has its own worker) |
-| `HOMR_THREADS` | ONNX Runtime threads per homr process; default: the container's CPUs divided by `PAGE_WORKERS` |
+| `HOMR_THREADS` | ONNX Runtime threads per homr process; default: the container's CPUs divided by `PAGE_WORKERS`. With more than one, homr reads that many staves of a page at once, one thread each (`omr_service/homr_parallel_staves.py`; same MusicXML) |
 | `MAX_UPLOAD_MB` / `MAX_PAGES` / `MAX_QUEUED_PAGES` | `100` / `200` / `400` |
 | `RESULT_TTL_SECONDS` | `0` (keep finished jobs) |
 | `PAGE_TIMEOUT_SECONDS` / `RETRY_AFTER_SECONDS` / `RENDER_DPI` | `900` / `60` / `300` |
