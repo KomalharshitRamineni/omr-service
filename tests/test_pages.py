@@ -61,7 +61,7 @@ def test_homr_threads_default_to_cpus_per_page_worker(monkeypatch):
 
 def test_homr_runs_through_the_runner_by_default(monkeypatch):
     monkeypatch.delenv("HOMR_CMD", raising=False)
-    assert Settings().homr_cmd == [sys.executable, "-m", "omr_service.homr_runner"]
+    assert Settings().homr_cmd == [sys.executable, "-m", "omr_service.homr_runner", "--no-title"]
 
 
 def test_homr_gets_its_thread_count(tmp_path):

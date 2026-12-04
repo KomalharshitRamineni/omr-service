@@ -24,13 +24,16 @@ hm = homr_runner.homr_main
 
 
 def settings():
-    """What homr's main() builds for `homr <image>` with no options (homr 0.7.1)."""
+    """What homr's main() builds for `homr --no-title <image>` (homr 0.7.1)."""
     transformer_gpu = hm.cuda_available() or hm.rocm_available()
     segnet_gpu = transformer_gpu or hm.coreml_available()
     hm.download_weights(segnet_gpu, transformer_gpu, False)
     hm.download_ocr_weights()
     hm.ort.set_default_logger_severity(3)
-    config = hm.ProcessingConfig(False, False, False, False, -1, transformer_gpu, segnet_gpu, False, True)
+    # The last argument turns homr's title reader (OCR beside the staff reading) off, as `homr --no-title` does: the
+    # join writes no title, so it never reached the output; off, a page took 6% less (laptop, 27 pages, the same
+    # music on all, 2026-12-04).
+    config = hm.ProcessingConfig(False, False, False, False, -1, transformer_gpu, segnet_gpu, False, False)
     return config, hm.XmlGeneratorArguments(False, None, None)
 
 

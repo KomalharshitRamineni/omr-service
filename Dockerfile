@@ -20,6 +20,15 @@ RUN pip install --no-cache-dir -r requirements.txt \
  && rm -rf "$SITE/cv2/data" \
  && pip uninstall -y -q matplotlib fonttools contourpy cycler kiwisolver pyparsing python-dateutil
 
+# homr_decoder_fix runs an edited copy of homr's decoder after the first step; it is made here from homr's own file,
+# with the onnx package in a throwaway environment so onnx is not in the image.
+COPY tools/build_decoder_step.py /tmp/build_decoder_step.py
+RUN python -m venv /tmp/onnx-build \
+ && /tmp/onnx-build/bin/pip install --no-cache-dir -q onnx==1.23.2 \
+ && DECODER=$(python -c "from homr.transformer.configs import default_config as c; print(c.filepaths.decoder_path)") \
+ && /tmp/onnx-build/bin/python /tmp/build_decoder_step.py "$DECODER" "${DECODER%.onnx}-xattn-step.onnx" \
+ && rm -rf /tmp/onnx-build /tmp/build_decoder_step.py
+
 RUN useradd --create-home omr
 USER omr
 COPY omr_service ./omr_service

@@ -31,10 +31,13 @@ def page_count(pdf):
     raise ConversionError("not a readable PDF")
 
 
-def render_page(pdf, page, out_png, dpi):
+def render_page(pdf, page, out_image, dpi):
+    """Renders one page in grey as an uncompressed PGM image (out_image, named .pgm). homr reads it with OpenCV as it
+    read the PNG: the same pixels and the same MusicXML. PNG's compression took 0.4-2.1 s a page against 0.03 s for
+    PGM (laptop, 2026-12-04), most of what had been counted as rendering."""
     subprocess.run(
-        ["pdftoppm", "-f", str(page), "-l", str(page), "-r", str(dpi), "-gray", "-png", "-singlefile",
-         str(pdf), str(out_png.with_suffix(""))],
+        ["pdftoppm", "-f", str(page), "-l", str(page), "-r", str(dpi), "-gray", "-singlefile",
+         str(pdf), str(out_image.with_suffix(""))],
         check=True, capture_output=True,
     )
 
@@ -52,14 +55,14 @@ def _last_line(text):
     return (text.strip().splitlines() or ["no output"])[-1][:200]
 
 
-def run_homr(png, homr_cmd, timeout, threads=0, use_gpu=False):
+def run_homr(image, homr_cmd, timeout, threads=0, use_gpu=False):
     """Run homr as a separate process for one image; it writes <image>.musicxml next to the image."""
     try:
-        proc = subprocess.run(homr_cmd + [str(png)], cwd=png.parent, env=_homr_env(threads, use_gpu),
+        proc = subprocess.run(homr_cmd + [str(image)], cwd=image.parent, env=_homr_env(threads, use_gpu),
                               capture_output=True, text=True, timeout=timeout)
     except subprocess.TimeoutExpired:
         raise ConversionError(f"timed out after {timeout} s")
-    output = png.with_suffix(".musicxml")
+    output = image.with_suffix(".musicxml")
     if proc.returncode != 0 or not output.exists():
         raise ConversionError(_last_line(proc.stderr))
     return output
@@ -93,14 +96,14 @@ class HomrServer:
         if self.proc is None or self.proc.poll() is not None:
             self._start()
 
-    def convert(self, png, timeout, timings=None):
+    def convert(self, image, timeout, timings=None):
         new = self.proc is None or self.proc.poll() is not None
         self.start()
         self.pages += 1
         if timings is not None:
             timings.update(homr_process_new=new, homr_page_in_process=self.pages)
         try:
-            self.proc.stdin.write(f"{png}\n")
+            self.proc.stdin.write(f"{image}\n")
             self.proc.stdin.flush()
             line = self._replies.get(timeout=timeout)
         except queue.Empty:
@@ -112,7 +115,7 @@ class HomrServer:
             self.close()
             raise ConversionError(_last_line(self.log_path.read_text(errors="replace")))
         reply = json.loads(line)
-        output = png.with_suffix(".musicxml")
+        output = image.with_suffix(".musicxml")
         if not reply.get("ok") or not output.exists():
             raise ConversionError(str(reply.get("error") or "no output")[:200])
         return output
@@ -137,16 +140,16 @@ class Homr:
                 self._idle.put(HomrServer(settings.homr_server_cmd, settings.homr_threads,
                                           settings.work_dir / f"homr-{os.getpid()}-{n}.log", settings.use_gpu))
 
-    def convert(self, png, timings=None):
+    def convert(self, image, timings=None):
         """timings, if given, records whether the page started a homr process and which page of it this was."""
         s = self.settings
         if not s.homr_server_cmd:
             if timings is not None:
                 timings.update(homr_process_new=True, homr_page_in_process=1)
-            return run_homr(png, s.homr_cmd, s.page_timeout_s, s.homr_threads, s.use_gpu)
+            return run_homr(image, s.homr_cmd, s.page_timeout_s, s.homr_threads, s.use_gpu)
         server = self._idle.get()
         try:
-            return server.convert(png, s.page_timeout_s, timings)
+            return server.convert(image, s.page_timeout_s, timings)
         finally:
             self._idle.put(server)
 
@@ -181,17 +184,17 @@ def convert_page(pdf, page, work_dir, settings, homr, timings=None):
     timings = {} if timings is None else timings
     page_dir = Path(work_dir) / f"p{page:02d}"
     page_dir.mkdir(parents=True, exist_ok=True)
-    png = page_dir / f"p{page:02d}.png"
+    image = page_dir / f"p{page:02d}.pgm"
     clock = time.perf_counter()
     try:
-        render_page(pdf, page, png, settings.render_dpi)
+        render_page(pdf, page, image, settings.render_dpi)
     except subprocess.CalledProcessError as ex:
         raise ConversionError(f"could not render the page ({_last_line(ex.stderr.decode(errors='replace'))})")
     finally:
         timings["render_s"] = seconds_since(clock)
     clock = time.perf_counter()
     try:
-        return homr.convert(png, timings)
+        return homr.convert(image, timings)
     finally:
         timings["homr_s"] = seconds_since(clock)
 

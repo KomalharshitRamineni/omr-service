@@ -17,9 +17,10 @@ def _int(name, default):
 
 def _homr_cmd():
     # homr runs from each page's folder, so a relative path to it must be made absolute here.
-    # The default runs homr through homr_runner, which sets its ONNX Runtime thread count.
+    # The default runs homr through homr_runner, which sets its ONNX Runtime thread count, without homr's title
+    # reader (the join writes no title; see homr_server).
     if "HOMR_CMD" not in os.environ:
-        return [sys.executable, "-m", "omr_service.homr_runner"]
+        return [sys.executable, "-m", "omr_service.homr_runner", "--no-title"]
     cmd = shlex.split(os.environ["HOMR_CMD"])
     if os.sep in cmd[0]:
         cmd[0] = str(Path(cmd[0]).resolve())
