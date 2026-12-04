@@ -23,6 +23,10 @@ TEST_API=omr-api-next
 # a queue and page worker of its own for TEST_API (step 12), so a new worker is tried without the live one
 TEST_QUEUE=omr-pages-next
 TEST_JOB=omr-page-worker-next
+# warm-up messages (POST /warm) have a queue of their own, with its own scale rule on the page worker job; each
+# worker takes at most one as it starts (WARM_QUEUE_NAME). Added to the existing jobs on 2026-12-04.
+WARM_QUEUE=omr-warm
+TEST_WARM_QUEUE=omr-warm-next
 TAG=${TAG:-$(git -C "$(dirname "$0")" rev-parse --short HEAD)}
 IMAGE=$ACR.azurecr.io/omr-service:$TAG
 # Worker size, pages converted at once, and how often its trigger checks the queue. 4 vCPU / 8 GiB alone was
@@ -39,11 +43,14 @@ WORKER_MEMORY=8Gi
 PAGE_WORKERS=1
 QUEUE_POLL_S=2
 MAX_WORKERS=10
+# workers one warm-up starts: on the test stack (2026-12-04), 5 pages uploaded 30 s after the warm-up took 45 s
+# with 3 and 30 s with 5, against 63 s with 1; each costs about 1.15p per page opening, PDF or not
+WARM_WORKERS=3
 
 az() { command az "$@" --subscription "$SUB"; }
 identity() { az identity show -g $RG -n $ID --query "$1" -o tsv; }
 
-# page_job <job> <queue>: creates a page worker job that reads <queue> (step 7, step 12)
+# page_job <job> <queue> <warm queue>: creates a page worker job that reads <queue> (step 7, step 12)
 page_job() {
     yaml=$(mktemp --suffix .yaml)
     cat > "$yaml" <<EOF
@@ -76,6 +83,13 @@ properties:
               queueName: $2
               queueLength: "$PAGE_WORKERS"
             identity: $(identity id)
+          - name: warm
+            type: azure-queue
+            metadata:
+              accountName: $SA
+              queueName: $3
+              queueLength: "1"
+            identity: $(identity id)
   template:
     containers:
       - name: worker
@@ -93,6 +107,8 @@ properties:
             value: $2
           - name: PAGE_WORKERS
             value: "$PAGE_WORKERS"
+          - name: WARM_QUEUE_NAME
+            value: $3
 EOF
     az containerapp job create -g $RG -n $1 --yaml "$yaml" -o none
     rm -f "$yaml"
@@ -112,7 +128,8 @@ case ${1:?give a step number} in
     az storage account create -g $RG -n $SA -l $LOC --sku Standard_LRS --kind StorageV2 --access-tier Hot \
         --min-tls-version TLS1_2 --allow-blob-public-access false --allow-shared-key-access false --https-only true -o none
     az storage container create -n jobs --account-name $SA --auth-mode login -o none
-    az storage queue create -n $QUEUE --account-name $SA --auth-mode login -o none ;;
+    az storage queue create -n $QUEUE --account-name $SA --auth-mode login -o none
+    az storage queue create -n $WARM_QUEUE --account-name $SA --auth-mode login -o none ;;
 
 4)  # managed identity used by the API and the worker: read and write jobs, pull the image
     az identity create -g $RG -n $ID -l $LOC -o none
@@ -133,7 +150,8 @@ case ${1:?give a step number} in
     az containerapp create -g $RG -n $API --environment $ENV --image "$IMAGE" \
         --user-assigned "$(identity id)" --registry-server $ACR.azurecr.io --registry-identity "$(identity id)" \
         --ingress external --target-port 8000 --cpu 0.5 --memory 1Gi --min-replicas 0 --max-replicas 2 \
-        --env-vars STORAGE_ACCOUNT=$SA QUEUE_NAME=$QUEUE AZURE_CLIENT_ID="$(identity clientId)" -o none
+        --env-vars STORAGE_ACCOUNT=$SA QUEUE_NAME=$QUEUE AZURE_CLIENT_ID="$(identity clientId)" \
+        WARM_QUEUE_NAME=$WARM_QUEUE WARM_WORKERS=$WARM_WORKERS -o none
     # Until the source is public, allow only one address:  MY_IP=<address> deploy/azure.sh 6
     if [ -n "${MY_IP:-}" ]; then
         az containerapp ingress access-restriction set -g $RG -n $API --rule-name only-me \
@@ -144,14 +162,16 @@ case ${1:?give a step number} in
 7)  # page worker: a Container Apps job started by queue messages (checked every $QUEUE_POLL_S s), one run per
     # PAGE_WORKERS pages waiting, up to MAX_WORKERS runs; each run converts pages until the queue is empty.
     # Retries come from the queue (MAX_ATTEMPTS), not from the job.
-    page_job $JOB $QUEUE ;;
+    page_job $JOB $QUEUE $WARM_QUEUE ;;
 
 8)  # update after a commit: build the image, point the API and the page worker at it, apply the worker settings
+    # (the scale rules themselves, queueLength and the warm-up rule, are only written by step 7)
     az acr build -r $ACR -t omr-service:$TAG -t omr-service:latest "$(dirname "$0")/.."
-    az containerapp update -g $RG -n $API --image "$IMAGE" --set-env-vars QUEUE_NAME=$QUEUE -o none
+    az containerapp update -g $RG -n $API --image "$IMAGE" \
+        --set-env-vars QUEUE_NAME=$QUEUE WARM_QUEUE_NAME=$WARM_QUEUE WARM_WORKERS=$WARM_WORKERS -o none
     az containerapp job update -g $RG -n $JOB --image "$IMAGE" --cpu $WORKER_CPU --memory $WORKER_MEMORY \
         --polling-interval $QUEUE_POLL_S --max-executions $MAX_WORKERS \
-        --set-env-vars QUEUE_NAME=$QUEUE PAGE_WORKERS=$PAGE_WORKERS -o none ;;
+        --set-env-vars QUEUE_NAME=$QUEUE PAGE_WORKERS=$PAGE_WORKERS WARM_QUEUE_NAME=$WARM_QUEUE -o none ;;
 
 9)  # a second API beside the live one, for trying a new image before switching (step 10); scales to zero
     az containerapp create -g $RG -n $TEST_API --environment $ENV --image "$IMAGE" \
@@ -161,7 +181,8 @@ case ${1:?give a step number} in
     az containerapp show -g $RG -n $TEST_API --query properties.configuration.ingress.fqdn -o tsv ;;
 
 10) # switch the live API to this image and the page queue (the website keeps its address)
-    az containerapp update -g $RG -n $API --image "$IMAGE" --set-env-vars QUEUE_NAME=$QUEUE -o none ;;
+    az containerapp update -g $RG -n $API --image "$IMAGE" \
+        --set-env-vars QUEUE_NAME=$QUEUE WARM_QUEUE_NAME=$WARM_QUEUE WARM_WORKERS=$WARM_WORKERS -o none ;;
 
 11) # roll back: the live API to the image before pages were queued separately (TAG=dae3d51) and the old queue,
     # which OLD_JOB still reads
@@ -173,16 +194,19 @@ case ${1:?give a step number} in
     az acr repository show-tags -n $ACR --repository omr-service -o tsv | grep -qx "$TAG" \
         || az acr build -r $ACR -t omr-service:$TAG "$(dirname "$0")/.."
     az storage queue create -n $TEST_QUEUE --account-name $SA --auth-mode login -o none
+    az storage queue create -n $TEST_WARM_QUEUE --account-name $SA --auth-mode login -o none
     if az containerapp job show -g $RG -n $TEST_JOB -o none 2>/dev/null; then
         az containerapp job update -g $RG -n $TEST_JOB --image "$IMAGE" -o none
     else
-        page_job $TEST_JOB $TEST_QUEUE
+        page_job $TEST_JOB $TEST_QUEUE $TEST_WARM_QUEUE
     fi
-    az containerapp update -g $RG -n $TEST_API --image "$IMAGE" --set-env-vars QUEUE_NAME=$TEST_QUEUE -o none ;;
+    az containerapp update -g $RG -n $TEST_API --image "$IMAGE" \
+        --set-env-vars QUEUE_NAME=$TEST_QUEUE WARM_QUEUE_NAME=$TEST_WARM_QUEUE WARM_WORKERS=$WARM_WORKERS -o none ;;
 
 13) # switch the live API and page worker to an image already built (step 12), keeping their settings
     az containerapp job update -g $RG -n $JOB --image "$IMAGE" -o none
-    az containerapp update -g $RG -n $API --image "$IMAGE" --set-env-vars QUEUE_NAME=$QUEUE -o none ;;
+    az containerapp update -g $RG -n $API --image "$IMAGE" \
+        --set-env-vars QUEUE_NAME=$QUEUE WARM_QUEUE_NAME=$WARM_QUEUE WARM_WORKERS=$WARM_WORKERS -o none ;;
 
 *)  echo "unknown step: $1" >&2; exit 1 ;;
 esac
