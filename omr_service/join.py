@@ -16,6 +16,9 @@ A page whose first bar holds no notes or rests in any staff loses that bar, and 
 signature move to the next bar: homr writes such a bar before a bar that opens with a repeat sign, and the
 printed page has no bar there (Joplin page, 2026-11-23).
 
+A score that opens with a pickup (an incomplete first bar) is numbered from 0, with that bar marked implicit, as
+printed scores count: the first full bar is bar 1. Otherwise bars are numbered from 1 (see _opens_with_pickup).
+
 write_joined() writes the joined score without music21's own clean-up at write time. That clean-up
 ties a note that runs past its bar line into the next bar and beams whole parts at once; on a bar
 that homr over-filled (more beats than the time signature) it adds notes that are not in the score,
@@ -43,6 +46,12 @@ defaults.author = ""
 # 2/4 and 3/8 about half).
 USUAL_TIMES = ("3/8", "2/4", "3/4", "4/4", "5/4", "6/4")
 FIT_SHARE = 0.8
+
+# A first bar is taken as a pickup if it holds at most this share of a full bar and the next bar is full. "Shorter
+# than a full bar" alone is not enough, because homr also leaves notes out: on 112 old Polish scans it numbered 21
+# scores wrongly, against 7 with no rule. Of 418 marked pickups in OLiMPiC's piano pieces (28% of the pieces), 404
+# hold at most half a bar before a full one (2026-12-17).
+PICKUP_SHARE = 0.5
 
 
 def _same(a, b):
@@ -152,6 +161,34 @@ def _replace_guessed_time(parts, warnings):
         warnings.append(f"no time signature is printed at the start, so {guess} is a guess: check it first")
 
 
+def _longest(bars, full):
+    """The beats in the fullest of bars (the same bar in each part; a full one has `full` beats), leaving out a bar
+    that holds only a whole-bar rest: homr writes it as 4 beats in every metre, and music21 may cut it to the bar. A
+    shorter rest on its own counts: a song's piano part often opens with one under the voice's pickup. 0 if there is
+    nothing else."""
+    lengths = [0.0]
+    for m in bars:
+        items = list(m.recurse().notesAndRests)
+        if items and not (len(items) == 1 and isinstance(items[0], note.Rest)
+                          and items[0].quarterLength >= min(4, full)):
+            lengths.append(m.highestTime)
+    return max(lengths)
+
+
+def _opens_with_pickup(parts):
+    """Is the score's first bar a pickup: at most PICKUP_SHARE of a bar, followed by a full one?"""
+    openings = [list(part.getElementsByClass(stream.Measure))[:2] for part in parts]
+    if not openings or any(len(bars) < 2 for bars in openings):
+        return False
+    firsts, seconds = zip(*openings)
+    time = next((m.timeSignature for m in firsts if m.timeSignature is not None), None)
+    if time is None:
+        return False
+    following = next((m.timeSignature for m in seconds if m.timeSignature is not None), time)
+    full, full_next = time.barDuration.quarterLength, following.barDuration.quarterLength
+    return 0 < _longest(firsts, full) <= PICKUP_SHARE * full + 1e-6 and _longest(seconds, full_next) >= full_next - 1e-6
+
+
 def join(pages):
     """pages: list of (page_number, path). Returns (music21 score, warnings)."""
     warnings = []
@@ -180,11 +217,14 @@ def join(pages):
                         obj.activeSite.remove(obj)
             for m in measures:
                 target.append(m)
-    for part in parts:
-        for number, m in enumerate(part.getElementsByClass(stream.Measure), 1):
-            m.number = number
     if first_guessed:
         _replace_guessed_time(parts, warnings)
+    pickup = _opens_with_pickup(parts)
+    for part in parts:
+        for number, m in enumerate(part.getElementsByClass(stream.Measure), 0 if pickup else 1):
+            m.number = number
+            if number == 0:
+                m.showNumber = stream.enums.ShowNumber.NEVER  # written as implicit="yes"
     out.metadata = metadata.Metadata()
     return out, warnings
 

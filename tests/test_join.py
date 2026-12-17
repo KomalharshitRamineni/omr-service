@@ -208,6 +208,51 @@ def test_bars_that_do_not_fit_the_fitted_time_signature_are_still_listed(tmp_pat
     assert len(warnings) == 1
 
 
+def bar_tags(path):
+    return re.findall(r'<measure implicit="(\w+)" number="(\d+)"', path.read_text())
+
+
+def test_a_score_that_opens_with_a_pickup_is_numbered_from_0(tmp_path):
+    pages = [(1, page(tmp_path / "p01.musicxml", True, [quavers("C"), quavers("DEFG"), quavers("ABCDE")])),
+             (2, page(tmp_path / "p02.musicxml", False, [quavers("GABC")]))]
+    out = tmp_path / "result.musicxml"
+    assert write_joined(pages, out) == ([], [2])  # the over-full bar is the third one, printed as bar 2
+    assert bar_tags(out) == [("yes", "0"), ("no", "1"), ("no", "2"), ("no", "3")]
+
+
+def test_a_first_bar_that_is_only_missing_some_notes_is_bar_1(tmp_path):
+    out = tmp_path / "result.musicxml"
+    write_joined([(1, page(tmp_path / "p01.musicxml", True, [quavers("CDE"), quavers("DEFG")]))], out)
+    assert bar_tags(out) == [("no", "1"), ("no", "2")]
+
+
+def test_a_short_first_bar_before_another_short_bar_is_bar_1(tmp_path):
+    out = tmp_path / "result.musicxml"
+    write_joined([(1, page(tmp_path / "p01.musicxml", True, [quavers("C"), quavers("DEF"), quavers("CDEF")]))], out)
+    assert bar_tags(out) == [("no", "1"), ("no", "2"), ("no", "3")]
+
+
+def test_a_rest_in_the_other_staff_does_not_hide_a_pickup(tmp_path):
+    path = tmp_path / "p01.musicxml"
+    attributes = "<attributes><divisions>2</divisions><time><beats>2</beats><beat-type>4</beat-type></time></attributes>"
+    parts = "".join(f'<part id="{i}"><measure number="1">{attributes}{first}</measure>'
+                    f'<measure number="2">{quavers("CDEF")}</measure></part>' for i, first in (("P1", quavers("C")), ("P2", WHOLE_REST)))
+    path.write_text('<?xml version="1.0" encoding="UTF-8"?><score-partwise version="4.0"><part-list>'
+                    '<score-part id="P1"><part-name>Voice</part-name></score-part>'
+                    f'<score-part id="P2"><part-name>Voice</part-name></score-part></part-list>{parts}</score-partwise>')
+    out = tmp_path / "result.musicxml"
+    write_joined([(1, path)], out)
+    assert bar_tags(out) == [("yes", "0"), ("no", "1")] * 2
+
+
+def test_a_pickup_that_holds_only_a_short_rest_is_bar_0_but_a_whole_bar_rest_is_bar_1(tmp_path):
+    short_rest = "<note><rest/><duration>1</duration><type>eighth</type></note>"
+    for first, expected in ((short_rest, ("yes", "0")), (WHOLE_REST, ("no", "1"))):
+        out = tmp_path / "result.musicxml"
+        write_joined([(1, page(tmp_path / "p01.musicxml", True, [first, quavers("CDEF")]))], out)
+        assert bar_tags(out)[0] == expected
+
+
 def test_lists_bars_with_more_beats_than_the_time_signature(tmp_path):
     pages = [(1, page(tmp_path / "p01.musicxml", True, [quavers("CDEF"), WHOLE_REST])),
              (2, page(tmp_path / "p02.musicxml", False, [quavers("GABCD"), quavers("EF")]))]
