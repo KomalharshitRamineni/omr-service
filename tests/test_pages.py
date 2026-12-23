@@ -1,12 +1,15 @@
 import os
 import sys
+import time
 from dataclasses import replace
 
+import pytest
 from helpers import make_pdf, run_worker, upload
 from music21 import converter, stream
 
+from omr_service import jobs
 from omr_service.config import Settings, available_cpus
-from omr_service.pipeline import run_homr
+from omr_service.pipeline import ConversionError, page_count, run_homr
 
 
 def test_pages_converted_at_once_keep_their_order(client, store, settings, monkeypatch):
@@ -71,3 +74,29 @@ def test_homr_gets_its_thread_count(tmp_path):
                   "import os, sys, pathlib; pathlib.Path(sys.argv[-1]).with_suffix('.musicxml')"
                   ".write_text(os.environ['HOMR_ORT_THREADS'])"]
     assert run_homr(png, writes_env, timeout=30, threads=3).read_text() == "3"
+
+
+@pytest.fixture
+def stuck_poppler(tmp_path, monkeypatch):
+    """pdfinfo and pdftoppm that never finish, as on a malformed PDF."""
+    folder = tmp_path / "bin"
+    folder.mkdir()
+    for name in ("pdfinfo", "pdftoppm"):
+        (folder / name).write_text("#!/bin/sh\nexec sleep 20\n")
+        (folder / name).chmod(0o755)
+    monkeypatch.setenv("PATH", f"{folder}{os.pathsep}{os.environ['PATH']}")
+
+
+def test_a_pdf_that_hangs_pdfinfo_is_refused(tmp_path, stuck_poppler):
+    with pytest.raises(ConversionError, match="could not be read within 0.2 s"):
+        page_count(tmp_path / "x.pdf", timeout=0.2)
+
+
+def test_a_page_that_hangs_the_renderer_is_skipped(client, store, settings, stuck_poppler):
+    job_id = "a" * 32
+    jobs.submit(store, settings, job_id, "x", make_pdf(1), 1)
+    started = time.time()
+    run_worker(store, replace(settings, render_timeout_s=0.2))
+    assert time.time() - started < 5
+    assert client.get(f"/omr/{job_id}").json()["warnings"] == [
+        "page 1 skipped: could not render the page (timed out after 0.2 s)"]

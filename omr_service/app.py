@@ -8,9 +8,10 @@ import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI, File, UploadFile
+from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response
+from starlette.datastructures import Headers
 
 from . import jobs
 from .config import Settings
@@ -26,6 +27,40 @@ def safe_stem(filename):
     return re.sub(r"[^A-Za-z0-9._-]+", "_", Path(filename or "").stem)[:80] or "score"
 
 
+FORM_BYTES = 64 * 1024  # room for the form's own text (boundaries, file name) around the PDF
+
+
+class TooLarge(HTTPException):
+    pass
+
+
+class BodyLimit:
+    """Refuses a request body over limit bytes: at once if Content-Length says so, otherwise as soon as that many
+    have arrived. Without it the whole body is on disk before the endpoint runs, because the form reader has no
+    limit for files."""
+
+    def __init__(self, app, limit, refusal):
+        self.app, self.limit, self.refusal = app, limit, refusal
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+        length = Headers(scope=scope).get("content-length", "")
+        if length.isdigit() and int(length) > self.limit:
+            return await self.refusal()(scope, receive, send)
+        received = 0
+
+        async def counted():
+            nonlocal received
+            message = await receive()
+            received += len(message.get("body", b""))
+            if received > self.limit:
+                raise TooLarge(413)
+            return message
+
+        await self.app(scope, counted, send)
+
+
 def create_app(settings=None, store=None):
     settings = settings or Settings()
     store = store or make_store(settings)
@@ -36,6 +71,13 @@ def create_app(settings=None, store=None):
         yield
 
     app = FastAPI(title="OMR service", summary="PDF sheet music to MusicXML with homr", lifespan=lifespan)
+    limit = settings.max_upload_mb * 1024 * 1024
+
+    def too_large():
+        return error(413, f"the file is larger than {settings.max_upload_mb} MB")
+
+    app.add_exception_handler(TooLarge, lambda request, exc: too_large())
+    app.add_middleware(BodyLimit, limit=limit + FORM_BYTES, refusal=too_large)  # inside CORS, so the site can read it
     app.add_middleware(CORSMiddleware, allow_origins=settings.allowed_origins, allow_methods=["GET", "POST"],
                        allow_headers=["*"], expose_headers=["Location", "Content-Disposition"])
 
@@ -55,10 +97,9 @@ def create_app(settings=None, store=None):
 
     @app.post("/omr", status_code=202)
     def submit(file: UploadFile = File(...)):
-        limit = settings.max_upload_mb * 1024 * 1024
         data = file.file.read(limit + 1)
         if len(data) > limit:
-            return error(413, f"the file is larger than {settings.max_upload_mb} MB")
+            return too_large()
         if not data.startswith(b"%PDF-"):
             return error(415, "upload a PDF file")
         try:

@@ -1,3 +1,5 @@
+import asyncio
+import json
 import time
 from dataclasses import replace
 
@@ -134,3 +136,41 @@ def test_finished_jobs_expire(client, store, settings):
 def test_job_records_an_owner_field(client, store):
     job_id = submit(client)
     assert jobs.load(store, job_id)["owner"] is None  # set once the website has accounts
+
+
+def test_a_large_upload_is_refused_before_it_is_read(settings, store):
+    """The body is refused from its Content-Length, or without one once too much has arrived, never read in full."""
+    app = create_app(replace(settings, max_upload_mb=1), store)
+    chunk, chunks = b"x" * 256 * 1024, 40  # 10 MB
+
+    def post(headers):
+        taken, sent = [], []
+
+        async def receive():
+            taken.append(1)
+            start = b'--b\r\nContent-Disposition: form-data; name="file"; filename="a.pdf"\r\n\r\n' if len(taken) == 1 else b""
+            return {"type": "http.request", "body": start + chunk, "more_body": len(taken) < chunks}
+
+        async def send(message):
+            sent.append(message)
+
+        scope = {"type": "http", "method": "POST", "path": "/omr", "raw_path": b"/omr", "query_string": b"",
+                 "root_path": "", "scheme": "http", "http_version": "1.1", "server": ("test", 80), "client": ("test", 1),
+                 "headers": [(b"content-type", b"multipart/form-data; boundary=b"),
+                             (b"origin", b"https://site.example"), *headers]}
+        asyncio.run(app(scope, receive, send))
+        return len(taken), sent[0]["status"], dict(sent[0]["headers"]), json.loads(sent[1]["body"])
+
+    for headers, most in (([(b"content-length", b"10485760")], 0), ([], 5)):
+        taken, status, reply, body = post(headers)
+        assert status == 413 and body == {"error": "the file is larger than 1 MB"}
+        assert reply[b"access-control-allow-origin"] == b"https://site.example"  # the site can read the reason
+        assert taken <= most
+
+
+def test_an_upload_at_the_limit_is_accepted(settings, store):
+    data = make_pdf(1)
+    data += b"\n" * (1024 * 1024 - len(data))
+    with TestClient(create_app(replace(settings, max_upload_mb=1), store)) as client:
+        assert upload(client, data).status_code == 202
+        assert upload(client, data + b"\n").status_code == 413

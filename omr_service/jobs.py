@@ -63,11 +63,12 @@ WARM_TTL_S = 120  # a worker starts in about 30 s; a warm-up message no worker t
 def warm(store, settings):
     """Starts workers that then wait for pages (worker.py): WARM_WORKERS messages on the warm-up queue if there
     is one (WARM_QUEUE_NAME), otherwise one on the page queue. Not sent while pages are queued or being read
-    (workers are starting anyway), nor more than once per WARM_EVERY_SECONDS. Returns True if sent."""
+    (workers are starting anyway), nor more than once per WARM_EVERY_SECONDS. The live and test services share a
+    storage account, so the window is kept per queue: one's warm-up does not stop the other's. Returns True if sent."""
     if store.queue_length() > 0:
         return False
     window = int(time.time() // settings.warm_every_s)
-    if not store.create(f"warm/{window}"):  # another caller warmed in this window
+    if not store.create(f"warm/{settings.warm_queue_name or settings.queue_name}/{window}"):  # another caller warmed in this window
         return False
     if settings.warm_queue_name:
         for _ in range(settings.warm_workers):
@@ -83,6 +84,8 @@ def send_pages(store, job_id, pages_total):
 
 
 def submit(store, settings, job_id, filename, pdf, pages_total, owner=None):
+    """Stores the PDF and queues its pages. The limit on queued pages is approximate: uploads that arrive together
+    are all checked before any of them has queued its pages."""
     if store.queue_length() + pages_total > settings.max_queued_pages:
         raise QueueFull
     store.put(blob(job_id, "input.pdf"), pdf, "application/pdf")
@@ -136,5 +139,6 @@ def public(status):
 
 
 def expired(status, settings):
+    """Is the job past RESULT_TTL_SECONDS? It is then answered as unknown; nothing deletes its files."""
     ttl = settings.result_ttl_s
     return ttl > 0 and status["finished"] is not None and status["finished"] < time.time() - ttl

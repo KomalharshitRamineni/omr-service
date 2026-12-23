@@ -91,13 +91,16 @@ class Settings:
     max_pages: int = field(default_factory=lambda: _int("MAX_PAGES", 200))
     # each page is a message on the queue, so the limit counts pages
     max_queued_pages: int = field(default_factory=lambda: _int("MAX_QUEUED_PAGES", 400))
-    # 0 keeps finished jobs
+    # after this long a finished job is answered as unknown (0: never); its files are not deleted
     result_ttl_s: int = field(default_factory=lambda: _int("RESULT_TTL_SECONDS", 0))
     page_timeout_s: int = field(default_factory=lambda: _int("PAGE_TIMEOUT_SECONDS", 900))
     retry_after_s: int = field(default_factory=lambda: _int("RETRY_AFTER_SECONDS", 60))
     # deliveries of a page's message before the worker skips the page
     max_attempts: int = field(default_factory=lambda: _int("MAX_ATTEMPTS", 3))
+    # seconds before a message whose page or join failed is tried again (twice that the second time, and so on)
+    retry_delay_s: int = field(default_factory=lambda: _int("RETRY_DELAY_SECONDS", 10))
     render_dpi: int = field(default_factory=lambda: _int("RENDER_DPI", 300))
+    render_timeout_s: int = field(default_factory=lambda: _int("RENDER_TIMEOUT_SECONDS", 120))
     # pages one worker converts at the same time, each by its own homr process
     page_workers: int = field(default_factory=lambda: max(1, _int("PAGE_WORKERS", 1)))
     # ONNX Runtime threads per homr process; by default the CPUs available divided by PAGE_WORKERS

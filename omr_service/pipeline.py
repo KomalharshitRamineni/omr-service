@@ -10,7 +10,6 @@ import queue
 import subprocess
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 from .join import write_joined
@@ -23,23 +22,30 @@ class ConversionError(Exception):
     pass
 
 
-def page_count(pdf):
-    proc = subprocess.run(["pdfinfo", str(pdf)], capture_output=True, text=True)
+def page_count(pdf, timeout=30):
+    try:
+        proc = subprocess.run(["pdfinfo", str(pdf)], capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        raise ConversionError(f"the PDF could not be read within {timeout} s")
     for line in proc.stdout.splitlines():
         if line.startswith("Pages:"):
             return int(line.split()[-1])
     raise ConversionError("not a readable PDF")
 
 
-def render_page(pdf, page, out_image, dpi):
+def render_page(pdf, page, out_image, dpi, timeout=120):
     """Renders one page in grey as an uncompressed PGM image (out_image, named .pgm). homr reads it with OpenCV as it
     read the PNG: the same pixels and the same MusicXML. PNG's compression took 0.4-2.1 s a page against 0.03 s for
-    PGM (laptop, 2026-12-04), most of what had been counted as rendering."""
-    subprocess.run(
-        ["pdftoppm", "-f", str(page), "-l", str(page), "-r", str(dpi), "-gray", "-singlefile",
-         str(pdf), str(out_image.with_suffix(""))],
-        check=True, capture_output=True,
-    )
+    PGM (laptop, 2026-12-04), most of what had been counted as rendering. A page that takes longer than timeout is
+    given up: a malformed one could otherwise hold the worker until Azure stops it, after 4 hours."""
+    try:
+        subprocess.run(
+            ["pdftoppm", "-f", str(page), "-l", str(page), "-r", str(dpi), "-gray", "-singlefile",
+             str(pdf), str(out_image.with_suffix(""))],
+            check=True, capture_output=True, timeout=timeout,
+        )
+    except subprocess.TimeoutExpired:
+        raise ConversionError(f"could not render the page (timed out after {timeout} s)")
 
 
 def _homr_env(threads, use_gpu=False):
@@ -187,7 +193,7 @@ def convert_page(pdf, page, work_dir, settings, homr, timings=None):
     image = page_dir / f"p{page:02d}.pgm"
     clock = time.perf_counter()
     try:
-        render_page(pdf, page, image, settings.render_dpi)
+        render_page(pdf, page, image, settings.render_dpi, settings.render_timeout_s)
     except subprocess.CalledProcessError as ex:
         raise ConversionError(f"could not render the page ({_last_line(ex.stderr.decode(errors='replace'))})")
     finally:
@@ -210,28 +216,3 @@ def join_pages(results, failures, out_path):
     except Exception as ex:  # the same pages would fail the same way, so the job is not retried
         raise ConversionError(f"could not join the pages into one score ({type(ex).__name__})") from ex
     return Path(out_path).read_bytes(), warnings + join_warnings, check
-
-
-def convert(pdf, work_dir, settings, on_page=None, homr=None):
-    """A whole PDF in this process, PAGE_WORKERS pages at a time. Returns (musicxml_bytes, warnings, bars to
-    check). Pages homr can't read are skipped with a warning."""
-    pages = page_count(pdf)
-    own = homr is None
-    homr = homr or Homr(settings)
-    results, failures = {}, {}
-    try:
-        with ThreadPoolExecutor(max_workers=settings.page_workers) as pool:
-            futures = {pool.submit(convert_page, pdf, page, work_dir, settings, homr): page
-                       for page in range(1, pages + 1)}
-            for finished, future in enumerate(as_completed(futures), 1):
-                page = futures[future]
-                try:
-                    results[page] = future.result()
-                except ConversionError as ex:
-                    failures[page] = str(ex)
-                if on_page:
-                    on_page(finished, pages)
-    finally:
-        if own:
-            homr.close()
-    return join_pages(results, failures, Path(work_dir) / "result.musicxml")

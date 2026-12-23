@@ -7,7 +7,7 @@ Two programs share one Docker image:
 - the **API** (`uvicorn omr_service.app:app`) stores each upload and answers status requests;
 - the **worker** (`python -m omr_service.worker`) converts queued pages, then exits when the queue is empty. Several workers can run at once.
 
-Jobs live in Azure Storage, not in memory: `jobs/<id>/input.pdf`, `status.json` and `result.musicxml` in a blob container, and one message per page on a queue, so the pages of one PDF are read at the same time by as many workers as are running. Each finished page is stored (`jobs/<id>/pages/`), and the worker that finishes the last page joins them. A job therefore carries on when the browser tab is closed, and survives restarts and scaling to zero. If a worker stops part-way, the page's message reappears on the queue and the page is retried, up to `MAX_ATTEMPTS` times, then skipped. Finished jobs are kept unless `RESULT_TTL_SECONDS` is set. Each job records an `owner`, empty until the website has accounts. Each page's timing (which worker read it, how long that worker had been running, seconds spent fetching the PDF, rendering and in homr, and whether the page started a homr process) is stored with the page, logged, and copied into the job's `status.json` as `page_timings`, with the join's time as `join_s`; neither is in the API's status.
+Jobs live in Azure Storage, not in memory: `jobs/<id>/input.pdf`, `status.json` and `result.musicxml` in a blob container, and one message per page on a queue, so the pages of one PDF are read at the same time by as many workers as are running. Each finished page is stored (`jobs/<id>/pages/`), and the worker that finishes the last page joins them. A job therefore carries on when the browser tab is closed, and survives restarts and scaling to zero. If a worker stops part-way, the page's message reappears on the queue and the page is retried, up to `MAX_ATTEMPTS` times, then skipped; a join that fails is retried too, and the job is marked `failed` if it never works. The service deletes nothing: uploads and results stay in the storage account, and `RESULT_TTL_SECONDS` only stops the API from answering for finished jobs older than that. To delete them, empty the container or give the storage account a lifecycle rule. Each job records an `owner`, empty until the website has accounts. Each page's timing (which worker read it, how long that worker had been running, seconds spent fetching the PDF, rendering and in homr, and whether the page started a homr process) is stored with the page, logged, and copied into the job's `status.json` as `page_timings`, with the join's time as `join_s`; neither is in the API's status.
 
 ## API
 
@@ -38,7 +38,7 @@ Errors are JSON `{"error": "…"}`:
 | 413 | file over `MAX_UPLOAD_MB`, or more than `MAX_PAGES` pages |
 | 415 | not a PDF |
 | 422 | a PDF that can't be read |
-| 503 | `MAX_QUEUED_PAGES` pages already queued or being read; retry after `Retry-After` seconds |
+| 503 | about `MAX_QUEUED_PAGES` pages already queued or being read (uploads arriving together can pass it); retry after `Retry-After` seconds |
 
 Browsers may call it only from the origins in `ALLOWED_ORIGINS`. Expect about 15–19 s per page on 2 CPUs (homr 0.7.1, measured on a laptop under a CPU limit; not a limit), less with `PAGE_WORKERS` and several workers, so poll every few seconds.
 
@@ -70,9 +70,10 @@ Every limit is a setting. The defaults are deliberately generous while we test; 
 | `PAGE_WORKERS` | `1` (pages one worker converts at the same time; the Azure workers use `1` on 4 vCPU, so every page has its own worker) |
 | `HOMR_THREADS` | ONNX Runtime threads per homr process; default: the container's CPUs divided by `PAGE_WORKERS`. With more than one, homr reads that many staves of a page at once, one thread each (`omr_service/homr_parallel_staves.py`; same MusicXML) |
 | `MAX_UPLOAD_MB` / `MAX_PAGES` / `MAX_QUEUED_PAGES` | `100` / `200` / `400` |
-| `RESULT_TTL_SECONDS` | `0` (keep finished jobs) |
+| `RESULT_TTL_SECONDS` | `0` (finished jobs never expire); after this long the API answers 404 for a job, but its files stay |
 | `PAGE_TIMEOUT_SECONDS` / `RETRY_AFTER_SECONDS` / `RENDER_DPI` | `900` / `60` / `300` |
-| `MAX_ATTEMPTS` | `3` (deliveries of a page before it is skipped) |
+| `RENDER_TIMEOUT_SECONDS` | `120` (a page that takes longer to render is skipped) |
+| `MAX_ATTEMPTS` / `RETRY_DELAY_SECONDS` | `3` / `10` (deliveries of a page before it is skipped; how long after an error it is tried again, twice as long the second time) |
 | `STORAGE_ACCOUNT` | empty: jobs go in a local folder, `STORE_DIR` (default: in the system temp folder) |
 | `BLOB_CONTAINER` / `QUEUE_NAME` | `jobs` / `omr-pages` |
 | `AZURE_CLIENT_ID` | in Azure, the managed identity's client ID; locally, sign-in comes from `az login` |

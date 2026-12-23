@@ -100,7 +100,8 @@ class LocalStore:
         self._blobs = Path(root) / "blobs"
         self._queue = Path(root) / "queue"
         self._warm = Path(root) / "warm-queue"  # local warm-up messages do not expire
-        for folder in (self._blobs, self._queue, self._warm):
+        self._unsent = Path(root) / "queue-unsent"
+        for folder in (self._blobs, self._queue, self._warm, self._unsent):
             folder.mkdir(parents=True, exist_ok=True)
 
     def put(self, name, data, content_type=None):
@@ -129,7 +130,9 @@ class LocalStore:
                       if p.is_file() and not p.name.endswith(".tmp"))
 
     def send(self, text):
-        (self._queue / f"{uuid.uuid4().hex}__0__0").write_text(text)
+        path = self._unsent / f"{uuid.uuid4().hex}__0__0"
+        path.write_text(text)
+        path.rename(self._queue / path.name)  # a worker must not take the file before its text is in it
 
     def receive(self, visibility_s):
         now = time.time()

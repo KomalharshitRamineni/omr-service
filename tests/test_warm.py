@@ -119,3 +119,10 @@ def test_a_worker_with_no_warm_up_message_left_exits_on_an_empty_queue(store, se
     started = time.time()
     run(store, settings, Homr(settings))
     assert time.time() - started < 1
+
+
+def test_another_stack_on_the_same_storage_warms_on_its_own(store, settings):
+    live, test = replace(settings, queue_name="omr-pages"), replace(settings, queue_name="omr-pages-next")
+    assert jobs.warm(store, test)
+    store.delete(store.receive(60))  # taken by a worker; in Azure the stacks have a queue each
+    assert jobs.warm(store, live)  # not stopped by the test stack's warm-up in the same window
