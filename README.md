@@ -15,6 +15,7 @@ Jobs live in Azure Storage, not in memory: `jobs/<id>/input.pdf`, `status.json` 
 |---|---|
 | `POST /omr`, multipart form, field `file` = the PDF | `202` + job status (below), `Location: /omr/{id}` |
 | `GET /omr/{id}` | `200` job status, always JSON |
+| `POST /omr/{id}/cancel` | `200` job status: stops a conversion nobody waits for any more (`failed`, with the error `cancelled`). Pages still queued are dropped; a finished job is left as it is |
 | `GET /omr/{id}/musicxml` | `200` the MusicXML (`application/vnd.recordare.musicxml+xml`), once `status` is `done` |
 | `POST /warm` | `202 {"warming": true}` when it starts a worker ahead of an upload; `false` when one is already starting or pages are being read |
 | `GET /health` | `200 {"status": "ok"}` |
@@ -58,6 +59,14 @@ if (status.status === "done") {
 }
 ```
 
+## The corrector
+
+Off unless `CORRECTOR_URL` is set. homr is sure of most bars and unsure of some. With the corrector on, homr also keeps its other likely readings of each staff (`omr_service/homr_readings.py`), and a bar is doubtful if they differ or if it does not add up. A vision language model then sees each system that has doubtful bars, and picks a reading or writes the bar (`omr_service/corrector.py`). All other bars stay as homr read them. If the model is late, refuses or gives an answer that cannot be used, so do the doubtful ones. The bars that were changed are listed in `warnings`. On pages with a voice part the model also reads the printed words (`omr_service/lyrics.py`), which homr does not read; `warnings` says so.
+
+To limit spending, PDFs longer than `CORRECTOR_MAX_PAGES` are not checked, and once the day's calls have cost `CORRECTOR_DAILY_GBP` pages are delivered as homr read them. What each page cost is in the job's `page_timings`.
+
+**With the corrector on, images of the uploaded score are sent to the model's provider.** Tell the people who upload.
+
 ## Configuration (environment variables)
 
 Every limit is a setting. The defaults are deliberately generous while we test; tighten them later through the environment.
@@ -80,6 +89,12 @@ Every limit is a setting. The defaults are deliberately generous while we test; 
 | `WORK_DIR` | the system temp folder (temporary files while converting) |
 | `WARM_WAIT_SECONDS` / `WARM_EVERY_SECONDS` | `60` / `60` (how long a worker started by `POST /warm` waits for pages; at most one such worker per this many seconds) |
 | `WARM_QUEUE_NAME` / `WARM_WORKERS` | not set / `1` (with a warm-up queue, `POST /warm` puts `WARM_WORKERS` messages on it, and each worker takes at most one as it starts, so that many workers wait for pages; the worker job needs a scale rule on that queue too) |
+| `CORRECTOR_URL` | empty: no corrector. Otherwise the address of an OpenAI-style chat completions endpoint |
+| `CORRECTOR_MODEL` / `CORRECTOR_EFFORT` | `gpt-6.2-sol` / `medium` |
+| `CORRECTOR_KEY` | empty: sign in with Entra ID (in Azure, the managed identity) |
+| `CORRECTOR_MAX_PAGES` / `CORRECTOR_DAILY_GBP` | `10` / `2` |
+| `CORRECTOR_TIMEOUT_SECONDS` / `CORRECTOR_CALLS` | `90` / `6` (seconds a page may spend on the model; systems asked about at the same time) |
+| `CORRECTOR_GBP_IN` / `CORRECTOR_GBP_OUT` | `1.70` / `8.50` (price per million tokens, for the daily limit) |
 
 ## Run locally
 
@@ -100,7 +115,7 @@ Dependencies are pinned in `requirements.txt`; change `requirements.in` and run 
 
 ## Azure
 
-`deploy/azure.sh` creates everything, step by step: resource group, container registry and image, storage account (blob container and queue; Entra ID sign-in only, no shared keys), a managed identity with its permissions, a Container Apps environment, the API as a container app that scales to zero, and the worker as a Container Apps job started by queue messages: one run for every `PAGE_WORKERS` pages waiting, up to `MAX_WORKERS` runs at once. Step 9 adds a second API for trying a new image beside the live one, step 10 switches the live API to it, and step 11 rolls back to the previous worker.
+`deploy/azure.sh` creates everything, step by step: resource group, container registry and image, storage account (blob container and queue; Entra ID sign-in only, no shared keys), a managed identity with its permissions, a Container Apps environment, the API as a container app that scales to zero, and the worker as a Container Apps job started by queue messages: one run for every `PAGE_WORKERS` pages waiting, up to `MAX_WORKERS` runs at once. Step 9 adds a second API for trying a new image beside the live one, step 10 switches the live API to it, step 11 rolls back to the previous worker, and step 14 lets the service's identity call the corrector's model.
 
 ## Credits and licence
 

@@ -9,10 +9,14 @@ per instance, so a reader cannot be shared between threads) whose sessions use o
 goes through homr's own parse_staff_image, and the results are put together in homr's order. On 27 test pages on
 4 cores: identical MusicXML, 13.35 -> 11.55 s a page (2026-12-03; 2, 3, 6 or 8 staves at once gained less).
 
+With HOMR_READINGS=1 each staff's other readings (homr_readings) are kept too, and take_variants() gives the page once per
+other reading, with that staff read the other way.
+
 parse_staffs below is homr 0.7.1's homr.staff_parsing.parse_staffs (AGPL-3.0) with only its staff loop changed.
 homr itself is not modified: its callers look these functions up in their modules, which install() replaces.
 """
 
+import os
 import threading
 from concurrent.futures import ThreadPoolExecutor
 
@@ -25,8 +29,12 @@ from homr.staff_regions import StaffRegions
 from homr.transformer.staff2score import Staff2Score
 from homr.transformer.vocabulary import is_upper_or_has_no_position
 
+from . import homr_readings
+
 _local = threading.local()
 _pool = None
+READINGS = os.environ.get("HOMR_READINGS") == "1"
+_variants = []
 
 
 def _mark_reader_thread():
@@ -42,13 +50,30 @@ def _reader(config):
 
 def predict_best(org_image, staff, config):
     """homr's predict_best, with one staff reader per thread instead of one for the process."""
-    result = _reader(config).predict(org_image)
-    if staff.is_grandstaff:
-        return result
-    return [r for r in result if is_upper_or_has_no_position(r.position)]
+    reader = _reader(config)
+    result = homr_readings.predict(reader, org_image) if READINGS else reader.predict(org_image)
+    return _shown(result, staff)
+
+
+def _shown(symbols, staff):
+    return symbols if staff.is_grandstaff else [s for s in symbols if is_upper_or_has_no_position(s.position)]
+
+
+def _read_staff(staff, args):
+    """(homr's reading of the staff, its other readings)"""
+    result = sp.parse_staff_image(*args)
+    return result, [_shown(symbols, staff) for symbols in homr_readings.take()]
+
+
+def take_variants():
+    """The last page once per other reading of a staff, each as homr's list of voices."""
+    global _variants
+    variants, _variants = _variants, []
+    return variants
 
 
 def parse_staffs(debug, staffs, image, config, selected_staff=-1, page_to_input_image=sp.identity):
+    global _variants
     parts = [tuple(range(len(row.staffs))) for row in staffs]
     if len({len(staff.staffs) for staff in staffs}) > 1:
         assigned = sp._assign_parts(staffs)
@@ -73,18 +98,30 @@ def parse_staffs(debug, staffs, image, config, selected_staff=-1, page_to_input_
                 i += 1
                 continue
             staff = row.staffs[parts[staff_index].index(voice)]
-            future = _pool.submit(sp.parse_staff_image, debug, i, staff, image, regions, config, page_to_input_image)
+            future = _pool.submit(_read_staff, staff, (debug, i, staff, image, regions, config, page_to_input_image))
             tasks.append((staff_index, voice, i, future))
             i += 1
-    results = {}
+    results, others = {}, {}
     for staff_index, voice, index, future in tasks:
-        result_staff = future.result()
+        result_staff, other_readings = future.result()
         if len(result_staff) == 0:
             eprint("Skipping empty staff", index)
             continue
         results[(staff_index, voice)] = result_staff
+        others[(staff_index, voice)] = [symbols for symbols in other_readings if symbols]
 
+    # copies, made before homr puts its own reading together, which changes symbols in place
+    copies = {key: homr_readings.plain(symbols) for key, symbols in results.items()} if any(others.values()) else {}
+    voices = _put_together(results, parts, layout)
+    _variants = [_put_together({**{k: homr_readings.plain(v) for k, v in copies.items()}, key: homr_readings.plain(symbols)},
+                               parts, layout) for key, readings in others.items() for symbols in readings]
+    return voices
+
+
+def _put_together(results, parts, layout):
+    """homr's end of parse_staffs: the staves of each voice, in order, as one list of symbols."""
     voices = []
+    number_of_voices = len(layout)
     for voice in range(number_of_voices):
         result_for_voice = []
         for staff_index, slots in enumerate(parts):

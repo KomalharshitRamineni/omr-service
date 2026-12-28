@@ -28,7 +28,8 @@ def blob(job_id, name):
 
 
 def page_blob(job_id, page, kind):
-    """kind: "start", "musicxml" (the page as homr read it), "error" (why it was skipped) or "timing"."""
+    """kind: "start", "musicxml" (the page as homr read it), "error" (why it was skipped), "timing" or
+    "corrected" (what the corrector did: numbers of the bars it changed, syllables it wrote)."""
     return blob(job_id, f"pages/p{page:03d}.{kind}")
 
 
@@ -114,7 +115,7 @@ def page_files(store, job_id):
     """{page: set of kinds written so far}."""
     found = {}
     for name in store.list(blob(job_id, "pages/")):
-        match = re.fullmatch(r".*/pages/p(\d+)\.(start|musicxml|error)", name)
+        match = re.fullmatch(r".*/pages/p(\d+)\.(start|musicxml|error|corrected)", name)
         if match:
             found.setdefault(int(match[1]), set()).add(match[2])
     return found
@@ -136,6 +137,20 @@ def with_progress(store, status):
 
 def public(status):
     return {key: status.get(key, [] if key == "check_bars" else None) for key in PUBLIC_FIELDS}  # older jobs lack check_bars
+
+
+CANCELLED = "cancelled"
+
+
+def cancel(store, status):
+    """Stops a job that is not finished: it ends as failed with the error CANCELLED, and workers drop its pages that
+    are still queued. Pages being read at that moment are finished and thrown away. If the last page is already in and
+    the pages are being joined, the job can still end as done."""
+    if status["status"] in ("done", "failed"):
+        return status
+    status = dict(with_progress(store, status), status="failed", error=CANCELLED, finished=time.time())
+    save(store, status)
+    return status
 
 
 def expired(status, settings):

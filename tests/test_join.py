@@ -300,7 +300,7 @@ def test_a_long_score_is_beamed_and_listed_as_before(tmp_path):
 
 
 def test_a_join_failure_fails_the_job_at_once(client, store, settings, monkeypatch):
-    def fails(pages, path):
+    def fails(pages, path, corrected=None):
         raise KeyError("3")  # what music21 raised on 2026-11-04, after all 183 pages had been read
 
     monkeypatch.setattr(pipeline, "write_joined", fails)

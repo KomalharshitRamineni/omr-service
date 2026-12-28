@@ -5,16 +5,18 @@ loaded once per process rather than once per page. With HOMR_CMD set, homr is in
 with that command (tests, or another homr)."""
 
 import json
+import logging
 import os
 import queue
 import subprocess
 import threading
 import time
+from dataclasses import asdict
 from pathlib import Path
 
 from .join import write_joined
 
-
+log = logging.getLogger("omr.pipeline")
 PACKAGE_PARENT = Path(__file__).resolve().parent.parent
 
 
@@ -48,8 +50,8 @@ def render_page(pdf, page, out_image, dpi, timeout=120):
         raise ConversionError(f"could not render the page (timed out after {timeout} s)")
 
 
-def _homr_env(threads, use_gpu=False):
-    env = dict(os.environ, PYTHONWARNINGS="ignore", HOMR_ORT_THREADS=str(threads))
+def _homr_env(threads, use_gpu=False, readings=False):
+    env = dict(os.environ, PYTHONWARNINGS="ignore", HOMR_ORT_THREADS=str(threads), HOMR_READINGS="1" if readings else "0")
     if not use_gpu:
         env["CUDA_VISIBLE_DEVICES"] = ""
     # homr may run from another folder; let `python -m omr_service...` find this package
@@ -77,8 +79,9 @@ def run_homr(image, homr_cmd, timeout, threads=0, use_gpu=False):
 class HomrServer:
     """One homr_server process, started on first use. A page that times out or crashes it restarts it."""
 
-    def __init__(self, cmd, threads, log_path, use_gpu=False):
+    def __init__(self, cmd, threads, log_path, use_gpu=False, readings=False):
         self.cmd, self.threads, self.log_path, self.use_gpu = cmd, threads, Path(log_path), use_gpu
+        self.readings = readings  # also write homr's other readings of the page, for the corrector
         self.proc = None
         self.pages = 0  # pages sent to the current process; homr loads its models during the first
 
@@ -87,7 +90,7 @@ class HomrServer:
         self.log_path.parent.mkdir(parents=True, exist_ok=True)
         self._log = open(self.log_path, "wb")
         self.proc = subprocess.Popen(self.cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self._log,
-                                     env=_homr_env(self.threads, self.use_gpu), cwd=self.log_path.parent,
+                                     env=_homr_env(self.threads, self.use_gpu, self.readings), cwd=self.log_path.parent,
                                      text=True, bufsize=1)
         self._replies = queue.Queue()
         threading.Thread(target=self._read, args=(self.proc.stdout, self._replies), daemon=True).start()
@@ -144,7 +147,8 @@ class Homr:
         if settings.homr_server_cmd:
             for n in range(slots or settings.page_workers):
                 self._idle.put(HomrServer(settings.homr_server_cmd, settings.homr_threads,
-                                          settings.work_dir / f"homr-{os.getpid()}-{n}.log", settings.use_gpu))
+                                          settings.work_dir / f"homr-{os.getpid()}-{n}.log", settings.use_gpu,
+                                          readings=bool(settings.corrector_url)))
 
     def convert(self, image, timings=None):
         """timings, if given, records whether the page started a homr process and which page of it this was."""
@@ -183,8 +187,15 @@ def seconds_since(clock):
     return round(time.perf_counter() - clock, 2)
 
 
-def convert_page(pdf, page, work_dir, settings, homr, timings=None):
+def other_readings(xml):
+    """The files homr_server wrote beside a page's MusicXML with other readings of it."""
+    return sorted(xml.parent.glob(f"{xml.stem}.alt*.musicxml"), key=lambda p: int(p.stem.rsplit(".alt", 1)[1]))
+
+
+def convert_page(pdf, page, work_dir, settings, homr, timings=None, corrector=None):
     """Renders one page and reads it; returns the page's MusicXML file. Raises ConversionError if homr can't.
+    With a corrector, the bars homr is unsure of are then checked by a language model; a failure there never fails the
+    page. timings gets what it did (corrector: its Correction, corrector_s).
     timings, if given, gets the seconds spent rendering (render_s) and in homr (homr_s), and what Homr.convert
     records."""
     timings = {} if timings is None else timings
@@ -200,19 +211,27 @@ def convert_page(pdf, page, work_dir, settings, homr, timings=None):
         timings["render_s"] = seconds_since(clock)
     clock = time.perf_counter()
     try:
-        return homr.convert(image, timings)
+        xml = homr.convert(image, timings)
     finally:
         timings["homr_s"] = seconds_since(clock)
+    if corrector is not None:
+        clock = time.perf_counter()
+        try:
+            timings["corrector"] = asdict(corrector.correct(image, xml, other_readings(xml)))
+        except Exception:
+            log.exception("page %d left as homr read it: the corrector failed", page)
+        timings["corrector_s"] = seconds_since(clock)
+    return xml
 
 
-def join_pages(results, failures, out_path):
-    """results: {page: MusicXML file}; failures: {page: reason}. Returns (musicxml_bytes, warnings, bars to
-    check). Fails only if no page could be read."""
+def join_pages(results, failures, out_path, corrected=None):
+    """results: {page: MusicXML file}; failures: {page: reason}; corrected: {page: what the corrector did to it}
+    (join.join). Returns (musicxml_bytes, warnings, bars to check). Fails only if no page could be read."""
     warnings = [f"page {page} skipped: {failures[page]}" for page in sorted(failures)]
     if not results:
         raise ConversionError("no music found on any page")
     try:
-        join_warnings, check = write_joined(sorted(results.items()), out_path)
+        join_warnings, check = write_joined(sorted(results.items()), out_path, corrected)
     except Exception as ex:  # the same pages would fail the same way, so the job is not retried
         raise ConversionError(f"could not join the pages into one score ({type(ex).__name__})") from ex
     return Path(out_path).read_bytes(), warnings + join_warnings, check

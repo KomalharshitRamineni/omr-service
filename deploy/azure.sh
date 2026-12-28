@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Creates the OMR service in Azure. Each step can be re-run. Run one step at a time with
-#   SUB=<subscription id> deploy/azure.sh <step>      (steps 1-7 create; step 8 updates; 9-13 below)
+#   SUB=<subscription id> deploy/azure.sh <step>      (steps 1-7 create; step 8 updates; 9-14 below)
 # Needs the Azure CLI signed in (`az login`) as someone who can create resources and assign roles.
 set -euo pipefail
 
@@ -50,11 +50,19 @@ TEST_MAX_WORKERS=4
 # workers one warm-up starts: on the test stack (2026-12-04), 5 pages uploaded 30 s after the warm-up took 45 s
 # with 3 and 30 s with 5, against 63 s with 1; each costs about 1.15p per page opening, PDF or not
 WARM_WORKERS=3
+# The corrector (omr_service/corrector.py) calls a model on this Azure AI Foundry resource, signed in as the service's
+# identity (step 14 gives it access). "off" for either stack leaves its pages as homr read them.
+LLM_RG=rg-omr-llm
+LLM=omr-llm-ams
+CORRECTOR=${CORRECTOR:-on}
+TEST_CORRECTOR=${TEST_CORRECTOR:-on}
 
+corrector_url() { [ "$1" = on ] && echo "https://$LLM.openai.azure.com/openai/v1/chat/completions" || true; }
 az() { command az "$@" --subscription "$SUB"; }
 identity() { az identity show -g $RG -n $ID --query "$1" -o tsv; }
 
-# page_job <job> <queue> <warm queue> <max workers>: creates a page worker job that reads <queue> (step 7, step 12)
+# page_job <job> <queue> <warm queue> <max workers> <corrector on or off>: creates a page worker job that reads <queue>
+# (step 7, step 12)
 page_job() {
     yaml=$(mktemp --suffix .yaml)
     cat > "$yaml" <<EOF
@@ -113,6 +121,8 @@ properties:
             value: "$PAGE_WORKERS"
           - name: WARM_QUEUE_NAME
             value: $3
+          - name: CORRECTOR_URL
+            value: "$(corrector_url $5)"
 EOF
     az containerapp job create -g $RG -n $1 --yaml "$yaml" -o none
     rm -f "$yaml"
@@ -166,7 +176,7 @@ case ${1:?give a step number} in
 7)  # page worker: a Container Apps job started by queue messages (checked every $QUEUE_POLL_S s), one run per
     # PAGE_WORKERS pages waiting, up to MAX_WORKERS runs; each run converts pages until the queue is empty.
     # Retries come from the queue (MAX_ATTEMPTS), not from the job.
-    page_job $JOB $QUEUE $WARM_QUEUE $MAX_WORKERS ;;
+    page_job $JOB $QUEUE $WARM_QUEUE $MAX_WORKERS $CORRECTOR ;;
 
 8)  # update after a commit: build the image, point the API and the page worker at it, apply the worker settings
     # (the scale rules themselves, queueLength and the warm-up rule, are only written by step 7)
@@ -175,7 +185,8 @@ case ${1:?give a step number} in
         --set-env-vars QUEUE_NAME=$QUEUE WARM_QUEUE_NAME=$WARM_QUEUE WARM_WORKERS=$WARM_WORKERS -o none
     az containerapp job update -g $RG -n $JOB --image "$IMAGE" --cpu $WORKER_CPU --memory $WORKER_MEMORY \
         --polling-interval $QUEUE_POLL_S --max-executions $MAX_WORKERS \
-        --set-env-vars QUEUE_NAME=$QUEUE PAGE_WORKERS=$PAGE_WORKERS WARM_QUEUE_NAME=$WARM_QUEUE -o none ;;
+        --set-env-vars QUEUE_NAME=$QUEUE PAGE_WORKERS=$PAGE_WORKERS WARM_QUEUE_NAME=$WARM_QUEUE \
+        "CORRECTOR_URL=$(corrector_url $CORRECTOR)" -o none ;;
 
 9)  # a second API beside the live one, for trying a new image before switching (step 10); scales to zero
     az containerapp create -g $RG -n $TEST_API --environment $ENV --image "$IMAGE" \
@@ -200,17 +211,23 @@ case ${1:?give a step number} in
     az storage queue create -n $TEST_QUEUE --account-name $SA --auth-mode login -o none
     az storage queue create -n $TEST_WARM_QUEUE --account-name $SA --auth-mode login -o none
     if az containerapp job show -g $RG -n $TEST_JOB -o none 2>/dev/null; then
-        az containerapp job update -g $RG -n $TEST_JOB --image "$IMAGE" --max-executions $TEST_MAX_WORKERS -o none
+        az containerapp job update -g $RG -n $TEST_JOB --image "$IMAGE" --max-executions $TEST_MAX_WORKERS \
+            --set-env-vars "CORRECTOR_URL=$(corrector_url $TEST_CORRECTOR)" -o none
     else
-        page_job $TEST_JOB $TEST_QUEUE $TEST_WARM_QUEUE $TEST_MAX_WORKERS
+        page_job $TEST_JOB $TEST_QUEUE $TEST_WARM_QUEUE $TEST_MAX_WORKERS $TEST_CORRECTOR
     fi
     az containerapp update -g $RG -n $TEST_API --image "$IMAGE" \
         --set-env-vars QUEUE_NAME=$TEST_QUEUE WARM_QUEUE_NAME=$TEST_WARM_QUEUE WARM_WORKERS=$WARM_WORKERS -o none ;;
 
 13) # switch the live API and page worker to an image already built (step 12), keeping their other settings
-    az containerapp job update -g $RG -n $JOB --image "$IMAGE" --max-executions $MAX_WORKERS -o none
+    az containerapp job update -g $RG -n $JOB --image "$IMAGE" --max-executions $MAX_WORKERS \
+        --set-env-vars "CORRECTOR_URL=$(corrector_url $CORRECTOR)" -o none
     az containerapp update -g $RG -n $API --image "$IMAGE" \
         --set-env-vars QUEUE_NAME=$QUEUE WARM_QUEUE_NAME=$WARM_QUEUE WARM_WORKERS=$WARM_WORKERS -o none ;;
+
+14) # let the service's identity call the corrector's model (only that: not create or change models)
+    az role assignment create --assignee-object-id "$(identity principalId)" --assignee-principal-type ServicePrincipal \
+        --role "Cognitive Services OpenAI User" --scope "$(az cognitiveservices account show -g $LLM_RG -n $LLM --query id -o tsv)" -o none ;;
 
 *)  echo "unknown step: $1" >&2; exit 1 ;;
 esac

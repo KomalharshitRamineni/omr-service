@@ -123,3 +123,17 @@ class Settings:
     # PDF follows.
     warm_queue_name: str = field(default_factory=lambda: os.environ.get("WARM_QUEUE_NAME", ""))
     warm_workers: int = field(default_factory=lambda: max(1, _int("WARM_WORKERS", 1)))
+    # the corrector (corrector.py): the chat completions address of the model that checks doubtful bars; empty: off
+    corrector_url: str = field(default_factory=lambda: os.environ.get("CORRECTOR_URL", ""))
+    corrector_model: str = field(default_factory=lambda: os.environ.get("CORRECTOR_MODEL", "gpt-6.2-sol"))
+    corrector_effort: str = field(default_factory=lambda: os.environ.get("CORRECTOR_EFFORT", "medium"))
+    # a key for that address; empty: sign in with Entra ID (the managed identity in Azure)
+    corrector_key: str = field(default_factory=lambda: os.environ.get("CORRECTOR_KEY", ""), repr=False)
+    corrector_max_pages: int = field(default_factory=lambda: _int("CORRECTOR_MAX_PAGES", 10))
+    corrector_daily_gbp: float = field(default_factory=lambda: float(os.environ.get("CORRECTOR_DAILY_GBP", "2")))
+    # seconds one page may spend on the model; systems not answered by then stay as homr read them
+    corrector_timeout_s: int = field(default_factory=lambda: _int("CORRECTOR_TIMEOUT_SECONDS", 90))
+    corrector_calls: int = field(default_factory=lambda: max(1, _int("CORRECTOR_CALLS", 6)))  # systems asked about at once
+    # GBP per million tokens in and out (GPT-6.2 Sol, $2 and $10 at 1 USD = 0.85 GBP)
+    corrector_gbp_in: float = field(default_factory=lambda: float(os.environ.get("CORRECTOR_GBP_IN", "1.70")))
+    corrector_gbp_out: float = field(default_factory=lambda: float(os.environ.get("CORRECTOR_GBP_OUT", "8.50")))

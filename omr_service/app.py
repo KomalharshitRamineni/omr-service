@@ -1,6 +1,6 @@
 """HTTP API: POST /omr (a PDF) -> job; GET /omr/{id} -> status; GET /omr/{id}/musicxml -> result;
-POST /warm -> starts a worker ahead of an upload. The API only stores jobs and reads them back; worker.py
-converts them."""
+POST /omr/{id}/cancel -> stops it; POST /warm -> starts a worker ahead of an upload. The API only stores jobs and reads
+them back; worker.py converts them."""
 
 import re
 import tempfile
@@ -125,6 +125,14 @@ def create_app(settings=None, store=None):
         if not status:
             return error(404, "unknown or expired job")
         return jobs.public(jobs.with_progress(store, status))
+
+    @app.post("/omr/{job_id}/cancel")
+    def cancel(job_id: str):
+        """Stops a conversion nobody waits for any more. A finished job is left as it is."""
+        status = find(job_id)
+        if not status:
+            return error(404, "unknown or expired job")
+        return jobs.public(jobs.cancel(store, status))
 
     @app.get("/omr/{job_id}/musicxml")
     def result(job_id: str):

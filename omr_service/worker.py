@@ -34,6 +34,7 @@ from pathlib import Path
 
 from . import jobs
 from .config import Settings
+from .corrector import Corrector
 from .pipeline import ConversionError, Homr, convert_page, join_pages, seconds_since
 from .storage import make_store
 
@@ -128,17 +129,19 @@ def join_if_complete(store, settings, job_id, message=None):
         status["page_timings"] = page_timings(store, job_id, finished, status.get("created"))
         clock = time.perf_counter()
         work = _work_dir(settings)
-        results, failures = {}, {}
+        results, failures, corrected = {}, {}, {}
         for page in sorted(finished):
             if "musicxml" in files[page]:
                 path = work / f"p{page:02d}" / f"p{page:02d}.musicxml"  # as the page was read
                 path.parent.mkdir()
                 path.write_bytes(store.get(jobs.page_blob(job_id, page, "musicxml")))
                 results[page] = path
+                if "corrected" in files[page]:
+                    corrected[page] = json.loads(store.get(jobs.page_blob(job_id, page, "corrected")))
             else:
                 failures[page] = store.get(jobs.page_blob(job_id, page, "error")).decode()
         try:
-            result, warnings, check_bars = join_pages(results, failures, work / "result.musicxml")
+            result, warnings, check_bars = join_pages(results, failures, work / "result.musicxml", corrected)
             status["join_s"] = seconds_since(clock)
         except ConversionError as ex:
             skipped = [f"page {page} skipped: {failures[page]}" for page in sorted(failures)]
@@ -156,7 +159,7 @@ def join_if_complete(store, settings, job_id, message=None):
             shutil.rmtree(work, ignore_errors=True)
 
 
-def convert_one_page(store, settings, homr, message, job_id, page):
+def convert_one_page(store, settings, homr, message, job_id, page, corrector=None):
     """Reads one page and stores its result, or the reason it was skipped. False if the page is to be tried again."""
     done = jobs.finished_pages(jobs.page_files(store, job_id))
     if page in done:  # delivered twice, or back because the join failed
@@ -174,12 +177,15 @@ def convert_one_page(store, settings, homr, message, job_id, page):
         pdf.write_bytes(store.get(jobs.blob(job_id, "input.pdf")))
         timings["get_s"] = seconds_since(clock)
         try:
-            xml = convert_page(pdf, page, work, settings, homr, timings)
+            xml = convert_page(pdf, page, work, settings, homr, timings, corrector)
         except ConversionError as ex:
             save_timing(store, job_id, page, timings, ok=False)
             store.put(jobs.page_blob(job_id, page, "error"), str(ex).encode())
         else:
             save_timing(store, job_id, page, timings, ok=True)
+            done_by_model = {k: timings.get("corrector", {}).get(k) for k in ("changed", "syllables")}
+            if any(done_by_model.values()):  # before the page itself, so the worker that joins finds it
+                store.put(jobs.page_blob(job_id, page, "corrected"), json.dumps(done_by_model).encode(), "application/json")
             store.put(jobs.page_blob(job_id, page, "musicxml"), xml.read_bytes(), jobs.MUSICXML_TYPE)
     except Exception:
         log.exception("job %s page %d failed on attempt %d", job_id, page, message.dequeue_count)
@@ -201,10 +207,12 @@ def convert_message(store, settings, homr, message, job_id, page):
     if page is None:  # one message for the whole job: queue its pages instead
         jobs.send_pages(store, job_id, status["pages_total"])
         return True
+    corrector = Corrector(settings, store)
+    corrector = corrector if corrector.wants(status["pages_total"]) else None
     own = homr is None
     homr = homr or Homr(settings, slots=1)
     try:
-        finished = convert_one_page(store, settings, homr, message, job_id, page)
+        finished = convert_one_page(store, settings, homr, message, job_id, page, corrector)
     finally:
         if own:
             homr.close()
@@ -223,8 +231,8 @@ def give_up(store, job_id):
 def process_next(store, settings, homr=None, stay=None):
     """Converts one queued page (or splits a whole-job message into pages, or takes a warm-up message).
     Returns False when the queue is empty."""
-    # hidden long enough to render and read one page, and to join the job
-    message = store.receive(settings.render_timeout_s + settings.page_timeout_s + 300)
+    # hidden long enough to render, read and correct one page, and to join the job
+    message = store.receive(settings.render_timeout_s + settings.page_timeout_s + settings.corrector_timeout_s + 300)
     if not message:
         return False
     if jobs.is_warm(message.text):

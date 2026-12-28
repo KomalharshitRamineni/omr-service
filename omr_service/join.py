@@ -189,14 +189,17 @@ def _opens_with_pickup(parts):
     return 0 < _longest(firsts, full) <= PICKUP_SHARE * full + 1e-6 and _longest(seconds, full_next) >= full_next - 1e-6
 
 
-def join(pages):
-    """pages: list of (page_number, path). Returns (music21 score, warnings)."""
+def join(pages, corrected=None):
+    """pages: list of (page_number, path). corrected: {page_number: {"changed": numbers of its bars that the corrector
+    changed, "syllables": how many it wrote}}; the warnings say so, with the bars' numbers in the joined score.
+    Returns (music21 score, warnings)."""
     warnings = []
     (first_no, first_path), rest = pages[0], pages[1:]
     out = _parse(first_path)
     parts = list(out.parts)
     _drop_empty_first_bar(parts, first_path)
     first_guessed = any(_estimated_time(first_path))
+    origins = [(first_no, m.number) for m in parts[0].getElementsByClass(stream.Measure)] if parts else []
     for page_no, path in rest:
         page_parts = list(_parse(path).parts)
         _drop_empty_first_bar(page_parts, path)
@@ -215,6 +218,8 @@ def join(pages):
                 for obj in list(first.recurse().getElementsByClass(cls)):
                     if obj.offset == 0 and (_same(obj, current) or guessed):
                         obj.activeSite.remove(obj)
+            if index == 0:
+                origins += [(page_no, m.number) for m in measures]
             for m in measures:
                 target.append(m)
     if first_guessed:
@@ -225,6 +230,14 @@ def join(pages):
             m.number = number
             if number == 0:
                 m.showNumber = stream.enums.ShowNumber.NEVER  # written as implicit="yes"
+    corrected = corrected or {}
+    changed = [number for number, (page, bar) in enumerate(origins, 0 if pickup else 1)
+               if bar in (corrected.get(page, {}).get("changed") or ())]
+    if changed:
+        warnings.append(f"{'bar' if len(changed) == 1 else 'bars'} {', '.join(map(str, changed))} changed by a language model "
+                        "(AI) after homr read the score; compare with the printed page")
+    if any(done.get("syllables") for done in corrected.values()):
+        warnings.append("the words were read by a language model (AI); compare with the printed page")
     out.metadata = metadata.Metadata()
     return out, warnings
 
@@ -298,9 +311,9 @@ def check_bars(score):
     return sorted(bars)
 
 
-def write_joined(pages, path):
+def write_joined(pages, path, corrected=None):
     """Joins the pages and writes one MusicXML file to path. Returns (warnings, bars to check)."""
-    score, warnings = join(pages)
+    score, warnings = join(pages, corrected)
     _notate(score)
     bars = check_bars(score)
     score.write("musicxml", fp=str(path), makeNotation=False)
